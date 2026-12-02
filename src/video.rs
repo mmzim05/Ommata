@@ -5,6 +5,8 @@
 use crate::gpu::{self, Garbage, Gpu, VaDevice, VaFrame};
 use crate::grain::Grain;
 use crate::lock;
+use crate::readahead::{self, Fill, ReadAhead};
+use crate::subtitle::{StreamDecoder, Subtitles};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use eframe::glow;
@@ -22,6 +24,14 @@ const MAX_FRAMES: usize = 4;
 /// the audio clock and stall playback.
 const MAX_QUEUE_BYTES: usize = 320 << 20;
 const MAX_AUDIO_SECS: f64 = 0.5;
+/// A video on a network share that runs dry pauses until this much of it is
+/// buffered, then plays on smoothly; each time it runs dry again, it buffers
+/// twice as long, up to `MAX_BUFFER_SECS`, so a slow link pauses less often.
+const BUFFER_SECS: f64 = 6.0;
+const MAX_BUFFER_SECS: f64 = 30.0;
+/// Buffering starts only when less than this is buffered: playback that is
+/// late with plenty buffered is waiting on the decoder, not the network.
+const LOW_BUFFER_SECS: f64 = 1.0;
 
 /// Stream facts known once the file is open.
 pub struct Info {
@@ -31,6 +41,9 @@ pub struct Info {
     /// Quarter turns clockwise the file asks its picture to be shown at.
     pub turns: u8,
     audio_rate: Option<u32>,
+    /// Average bytes per second of the file, for turning buffered bytes
+    /// into seconds.
+    byte_rate: f64,
 }
 
 /// Pixels of a decoded frame: in system memory, or still in a VA-API
@@ -390,6 +403,18 @@ struct Shared {
     /// the container doesn't say (raw streams) or only guesses from the
     /// bitrate (ADTS AAC); 0 until known.
     length: AtomicU64,
+    /// The read-ahead buffer of a file on a network share.
+    fill: Mutex<Option<Arc<Fill>>>,
+    /// Set when the player closes, so a read waiting on the network gives up.
+    closing: Arc<AtomicBool>,
+    subtitles: Arc<Subtitles>,
+    /// The film's part of the frame, (top, bottom) as fractions of its
+    /// height, once found: a letterboxed film's picture without its bars.
+    area: Mutex<Option<(f32, f32)>>,
+    /// The frame on screen (or the seek target), for measuring the bars.
+    playhead: AtomicU64,
+    /// Set by a seek: the bars are measured again at once.
+    sought: AtomicBool,
 }
 
 /// One open video: decode thread, audio output and the frame on screen.
@@ -427,6 +452,14 @@ pub struct Player {
     pub muted: bool,
     /// Playback holds frames past this time back (a trim's out point).
     pub stop: Option<f64>,
+    /// Held still while a file on a network share buffers.
+    buffering: bool,
+    /// The file is on a network share: no extra readers beside the decoder.
+    remote: bool,
+    /// Seconds to buffer before playing on.
+    buffer_goal: f64,
+    /// Where playback last started from (open or seek).
+    played_from: f64,
     path: PathBuf,
     preview: Option<crate::preview::Preview>,
 }
@@ -446,6 +479,12 @@ impl Player {
             cache: Mutex::default(),
             cpu_only: AtomicBool::new(false),
             length: AtomicU64::new(0),
+            fill: Mutex::default(),
+            closing: Arc::default(),
+            subtitles: Arc::default(),
+            area: Mutex::default(),
+            playhead: AtomicU64::new(0),
+            sought: AtomicBool::new(true),
         });
         let (thread_shared, thread_ctx) = (shared.clone(), ctx.clone());
         let thread = std::thread::Builder::new()
@@ -461,6 +500,17 @@ impl Player {
                 }
                 thread_ctx.request_repaint();
             });
+        // Find a letterbox's bars on the side; a network share is spared
+        // the extra reads.
+        let remote = readahead::is_remote(&path_for_preview);
+        if !remote {
+            let (area_shared, area_path) = (shared.clone(), path_for_preview.clone());
+            let _ = std::thread::Builder::new()
+                .name("letterbox".into())
+                .spawn(move || {
+                    watch_letterbox(&area_path, &area_shared);
+                });
+        }
         let (thread, error) = match thread {
             Ok(handle) => (Some(handle), None),
             Err(error) => (None, Some(format!("can't start decoder: {error}"))),
@@ -489,8 +539,50 @@ impl Player {
             volume: 1.0,
             muted: false,
             stop: None,
+            buffering: false,
+            remote,
+            buffer_goal: BUFFER_SECS,
+            played_from: 0.0,
             path: path_for_preview,
             preview: None,
+        }
+    }
+
+    /// Stop playback and return the threads still reading the file (decoder
+    /// and hover previews). They exit on their own; a caller about to rename
+    /// or delete the file waits for them, since a network share (SMB) refuses
+    /// to while the file is open.
+    pub fn close(mut self) -> Vec<std::thread::JoinHandle<()>> {
+        let mut threads: Vec<_> = self.thread.take().into_iter().collect();
+        threads.extend(
+            self.preview
+                .as_mut()
+                .and_then(crate::preview::Preview::take_thread),
+        );
+        // Dropping `self` here tells both threads to stop.
+        threads
+    }
+
+    /// The film's part of the frame without baked-in letterbox bars, (top,
+    /// bottom) as fractions of the frame's height, once found.
+    pub fn picture_area(&self) -> Option<(f32, f32)> {
+        *lock(&self.shared.area)
+    }
+
+    /// The video's subtitle tracks (known once it is open) and their cues.
+    pub fn subtitles(&self) -> &Arc<Subtitles> {
+        &self.shared.subtitles
+    }
+
+    /// Show subtitle track `index`, or none. A track of the file itself fills
+    /// in as it is read, so playback steps back to the last keyframe to pick
+    /// up the line already showing.
+    pub fn choose_subtitles(&mut self, index: Option<usize>) {
+        self.shared.subtitles.choose(index);
+        if self.shared.subtitles.stream().is_some() {
+            let (position, paused) = (self.shown_time(), self.paused);
+            self.seek(position, true);
+            self.set_paused(paused);
         }
     }
 
@@ -527,7 +619,38 @@ impl Player {
 
     fn set_clock(&mut self, time: f64) {
         self.base = time;
-        self.since = (!self.paused).then(Instant::now);
+        self.since = (!self.paused && !self.buffering).then(Instant::now);
+    }
+
+    /// Hold playback still while a network file buffers, or let it go on.
+    fn set_buffering(&mut self, buffering: bool) {
+        let now = self.clock();
+        self.buffering = buffering;
+        self.set_clock(now);
+        let silent = self.paused || buffering;
+        self.shared.audio.paused.store(silent, Relaxed);
+    }
+
+    /// How far a network file has buffered toward playing on, 0 to 1, while
+    /// playback waits for it.
+    pub fn buffering(&self) -> Option<f32> {
+        if !self.buffering {
+            return None;
+        }
+        Some((self.buffered_secs().0 / self.buffer_goal).clamp(0.0, 1.0) as f32)
+    }
+
+    /// Seconds of a network file buffered past what the decoder has read,
+    /// and whether the buffer can't grow (it reaches the end of the file or
+    /// is full). A local file has no buffer: always enough.
+    fn buffered_secs(&self) -> (f64, bool) {
+        let Some(fill) = lock(&self.shared.fill).clone() else {
+            return (f64::INFINITY, true);
+        };
+        let (bytes, complete) = fill.ahead();
+        let rate = self.info.as_ref().map_or(0.0, |info| info.byte_rate);
+        let secs = if rate > 0.0 { bytes as f64 / rate } else { 0.0 };
+        (secs, complete)
     }
 
     /// Whether the file has pictures to show; false for audio alone (and
@@ -570,7 +693,10 @@ impl Player {
         let now = self.clock();
         self.paused = paused;
         self.set_clock(now);
-        self.shared.audio.paused.store(paused, Relaxed);
+        self.shared
+            .audio
+            .paused
+            .store(paused || self.buffering, Relaxed);
     }
 
     /// Active drag to `time` (pauses). The screen shows the frame for `time`
@@ -633,7 +759,15 @@ impl Player {
         self.shared.audio.pos.store(time.to_bits(), Relaxed);
         self.shared.wake.notify_all();
         self.position = time;
+        self.played_from = time;
         self.set_clock(time);
+        // A network share is spared the extra read; its lines fill in from
+        // the next keyframe on.
+        self.shared.playhead.store(time.to_bits(), Relaxed);
+        self.shared.sought.store(true, Relaxed);
+        if !self.remote {
+            self.shared.subtitles.look_back(&self.path, time);
+        }
     }
 
     /// Whether playback has shown the last frame.
@@ -725,6 +859,10 @@ impl Player {
             self.want_frame = false;
         }
         drop(state);
+        self.update_buffering(starving);
+        self.shared
+            .playhead
+            .store(self.frame_pts.to_bits(), Relaxed);
         if let Some(frame) = shown {
             self.shared.wake.notify_all();
             // Paused, or the first frame after opening/seeking: the clock starts
@@ -740,7 +878,10 @@ impl Player {
             self.position = self.clock().min(self.duration());
         }
 
-        if self.paused && !self.want_frame {
+        if self.buffering {
+            // Repaint for the buffering progress.
+            Some(Duration::from_millis(100))
+        } else if self.paused && !self.want_frame {
             None
         } else if let Some(wait) = next_due {
             Some(Duration::from_secs_f64(wait.clamp(0.0, 0.25)))
@@ -753,6 +894,34 @@ impl Player {
 }
 
 impl Player {
+    /// A network file whose playback has run dry (`starving`, and late)
+    /// holds still until `buffer_goal` seconds are buffered, instead of
+    /// showing each frame as it trickles in.
+    fn update_buffering(&mut self, starving: bool) {
+        if self.buffering {
+            let (secs, complete) = self.buffered_secs();
+            if self.paused || complete || secs >= self.buffer_goal {
+                self.set_buffering(false);
+            }
+            return;
+        }
+        let fps = self.info.as_ref().map_or(30.0, |info| info.fps);
+        let late = self.clock() > self.frame_pts + 1.5 / fps;
+        if !starving || self.paused || self.want_frame || !late {
+            return;
+        }
+        let (secs, complete) = self.buffered_secs();
+        if !complete && secs < LOW_BUFFER_SECS {
+            if self.frame_pts - self.played_from > self.buffer_goal {
+                // Ran dry after playing through a whole buffer, not just
+                // after opening or seeking: the link is slower than the
+                // video, so buffer longer this time.
+                self.buffer_goal = (self.buffer_goal * 2.0).min(MAX_BUFFER_SECS);
+            }
+            self.set_buffering(true);
+        }
+    }
+
     /// Audio alone: the audio clock moves the playhead; nothing to show.
     fn update_audio(&mut self) -> Option<Duration> {
         self.want_frame = false;
@@ -905,11 +1074,33 @@ impl Drop for Player {
             lock(garbage).append(&mut cache.released);
         }
         lock(&self.shared.state).quit = true;
+        self.shared.closing.store(true, Relaxed);
         self.shared.wake.notify_all();
         self.stream = None;
         // Detach rather than join: closing a file must never stall the UI.
         drop(self.thread.take());
     }
+}
+
+/// Open `path` for the decoder: a file on a network share through the
+/// read-ahead buffer, which the player watches to pause for buffering.
+fn open_input(
+    path: &std::path::Path,
+    shared: &Shared,
+) -> Result<ff::format::context::Input, ff::Error> {
+    if !readahead::is_remote(path) {
+        return ff::format::input(path);
+    }
+    let reader = ReadAhead::open(path)
+        .map_err(|error| ff::Error::from(error.raw_os_error().unwrap_or(ff::ffi::EIO)))?;
+    let fill = reader.fill();
+    let io = ff::format::context::StreamIo::from_read_seek_with_capacity(reader, 1 << 16)?;
+    let closing = shared.closing.clone();
+    let input = ff::format::input_from_stream_with_interrupt(io, path.to_str(), None, move || {
+        closing.load(Relaxed)
+    })?;
+    *lock(&shared.fill) = Some(fill);
+    Ok(input)
 }
 
 /// Open the default output device at `rate`. Without one the video plays
@@ -985,6 +1176,27 @@ impl Scaler {
         if dst.width() != width || dst.height() != height {
             *dst = ff::frame::Video::new(ff::format::Pixel::RGBA, width, height);
         }
+        // SAFETY: plain field reads and writes on valid frames. An HDR
+        // source with an SDR BT.709 output makes swscale tone-map it; SDR
+        // stays as it was, untagged, so its colours aren't converted.
+        unsafe {
+            use ff::ffi::{AVColorPrimaries, AVColorTransferCharacteristic as Trc};
+            let hdr = matches!(
+                (*src.as_ptr()).color_trc,
+                Trc::AVCOL_TRC_SMPTE2084 | Trc::AVCOL_TRC_ARIB_STD_B67
+            );
+            let frame = dst.as_mut_ptr();
+            (*frame).color_trc = if hdr {
+                Trc::AVCOL_TRC_BT709
+            } else {
+                Trc::AVCOL_TRC_UNSPECIFIED
+            };
+            (*frame).color_primaries = if hdr {
+                AVColorPrimaries::AVCOL_PRI_BT709
+            } else {
+                AVColorPrimaries::AVCOL_PRI_UNSPECIFIED
+            };
+        }
         // SAFETY: both frames are valid; dst is allocated with matching size.
         unsafe { ff::ffi::sws_scale_frame(self.0, dst.as_mut_ptr(), src.as_ptr()) >= 0 }
     }
@@ -994,6 +1206,41 @@ impl Drop for Scaler {
     fn drop(&mut self) {
         // SAFETY: frees the context from new().
         unsafe { ff::ffi::sws_free_context(&mut self.0) };
+    }
+}
+
+/// Seek to the packet at or before `seconds` (with the start offset) when
+/// the video stream is discarded. A plain seek then goes by the audio stream, which a Matroska file's index (its
+/// cues, video keyframes only) doesn't cover, so FFmpeg would read every
+/// byte up to the target. Seeking by the video stream uses the index.
+pub fn seek_discarded(
+    input: &mut ff::format::context::Input,
+    seconds: f64,
+) -> Result<(), ff::Error> {
+    let video = input
+        .streams()
+        .best(ff::media::Type::Video)
+        .map(|stream| (stream.index(), f64::from(stream.time_base())));
+    let Some((index, time_base)) = video.filter(|(_, time_base)| *time_base > 0.0) else {
+        let target = (seconds * f64::from(ff::ffi::AV_TIME_BASE)) as i64;
+        return input.seek(target, ..target);
+    };
+    let target = (seconds / time_base) as i64;
+    // SAFETY: seeking an open context by one of its own streams.
+    let result = unsafe {
+        ff::ffi::avformat_seek_file(
+            input.as_mut_ptr(),
+            index as i32,
+            i64::MIN,
+            target,
+            target,
+            0,
+        )
+    };
+    if result < 0 {
+        Err(ff::Error::from(result))
+    } else {
+        Ok(())
     }
 }
 
@@ -1026,9 +1273,15 @@ fn decode(
     ctx: &egui::Context,
     use_gpu: bool,
 ) -> Result<(), ff::Error> {
-    let mut input = ff::format::input(path)?;
+    let mut input = open_input(path, shared)?;
     let start_offset = start_time(&input);
     let duration = input.duration().max(0) as f64 / f64::from(ff::ffi::AV_TIME_BASE);
+    let size = std::fs::metadata(path).map_or(0, |meta| meta.len());
+    let byte_rate = if duration > 0.0 {
+        size as f64 / duration
+    } else {
+        0.0
+    };
 
     let Some(video_index) = video_stream(&input).map(|stream| stream.index()) else {
         return decode_audio(path, input, start_offset, duration, shared, ctx);
@@ -1075,9 +1328,15 @@ fn decode(
         fps,
         turns,
         audio_rate: audio.as_ref().and_then(AudioTrack::rate),
+        byte_rate,
     });
+    let video_size = [info.size[0] as f32, info.size[1] as f32];
+    shared
+        .subtitles
+        .set_tracks(crate::subtitle::tracks(&input, path), video_size);
     lock(&shared.state).info = Some(Ok(info));
     ctx.request_repaint();
+    let mut subtitle_decoder: Option<StreamDecoder> = None;
 
     // The main decoder's frame threads need a dozen packets before the first
     // frame comes out (~0.3 s on 4K). Show frame one from a slice-threaded
@@ -1329,7 +1588,24 @@ fn decode(
                     let _ = track.decoder.send_packet(packet);
                 }
             }
-            Some(_) => continue,
+            Some((index, packet)) => {
+                // The chosen subtitle track, decoded as it is read past.
+                let wanted = shared.subtitles.stream();
+                if wanted != subtitle_decoder.as_ref().map(|decoder| decoder.index) {
+                    subtitle_decoder = wanted.and_then(|wanted| {
+                        StreamDecoder::open(&input, wanted, start_offset, video_size)
+                            .inspect_err(|error| eprintln!("ommata: subtitles: {error}"))
+                            .ok()
+                    });
+                }
+                if let Some(decoder) = subtitle_decoder
+                    .as_mut()
+                    .filter(|decoder| decoder.index == *index)
+                {
+                    decoder.decode(packet, &shared.subtitles);
+                }
+                continue;
+            }
             None => {
                 eof_sent = true;
                 let _ = video_decoder.send_eof();
@@ -1443,6 +1719,7 @@ fn decode_audio(
         fps: AUDIO_STEPS,
         turns: 0,
         audio_rate: audio.rate(),
+        byte_rate: 0.0,
     });
     lock(&shared.state).info = Some(Ok(info));
     ctx.request_repaint();
@@ -1747,6 +2024,83 @@ pub fn turn_image(image: ColorImage, turns: u8) -> ColorImage {
 
 /// Frame one from a quick slice-threaded decoder, scaled to fit the packed
 /// on-screen `target`.
+/// How often the bars are measured again while the video plays.
+const LETTERBOX_EVERY: Duration = Duration::from_secs(2);
+/// Measurements combined: a bar is the thinnest of these, so a dark shot
+/// (black rows that are picture) doesn't count as a bar.
+const LETTERBOX_KEEP: usize = 4;
+
+/// The rows of `image` the picture fills, as fractions of its height from
+/// the top: (top, bottom). `None` for a frame that is black all over.
+fn lit_rows(image: &ColorImage) -> Option<(f32, f32)> {
+    // Brightest value (of 255) a bar's row may reach: video black with noise.
+    const BLACK: u8 = 28;
+    let [width, height] = image.size;
+    let lit = |row: usize| {
+        image.pixels[row * width..(row + 1) * width]
+            .iter()
+            .any(|pixel| pixel.r().max(pixel.g()).max(pixel.b()) > BLACK)
+    };
+    let first = (0..height).find(|row| lit(*row))?;
+    let last = (0..height).rfind(|row| lit(*row))?;
+    Some((
+        first as f32 / height as f32,
+        (last + 1) as f32 / height as f32,
+    ))
+}
+
+/// Keep `shared.area` on the black bars baked into the frame near the
+/// playhead: a widescreen film on a 16:9 disc has them, and some (IMAX
+/// scenes) come and go. A small frame is decoded every `LETTERBOX_EVERY`
+/// while playing, and after each seek.
+fn watch_letterbox(path: &std::path::Path, shared: &Shared) -> Option<()> {
+    let mut input = ff::format::input(path).ok()?;
+    let start_offset = start_time(&input);
+    let stream = video_stream(&input)?;
+    let (index, time_base) = (stream.index(), f64::from(stream.time_base()));
+    let mut seen: VecDeque<(f32, f32)> = VecDeque::new();
+    let mut measured = f64::NAN;
+    loop {
+        let waited = Instant::now();
+        while waited.elapsed() < LETTERBOX_EVERY {
+            if shared.closing.load(Relaxed) {
+                return Some(());
+            }
+            if shared.sought.swap(false, Relaxed) {
+                seen.clear();
+                measured = f64::NAN;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let at = f64::from_bits(shared.playhead.load(Relaxed));
+        // Paused, or barely moved: nothing new to see.
+        if (at - measured).abs() < 1.0 {
+            continue;
+        }
+        measured = at;
+        if !seek_to(&mut input, at, start_offset) {
+            continue;
+        }
+        let target = (320u64 << 32) | 180;
+        let Some((_, image)) = first_frame(&mut input, index, time_base, start_offset, target)
+        else {
+            continue;
+        };
+        let Some(rows) = lit_rows(&image) else {
+            continue;
+        };
+        seen.push_back(rows);
+        if seen.len() > LETTERBOX_KEEP {
+            seen.pop_front();
+        }
+        let top = seen.iter().map(|rows| rows.0).fold(1.0, f32::min);
+        let bottom = seen.iter().map(|rows| rows.1).fold(0.0, f32::max);
+        // Bars under 3% are an encode's edge, not a letterbox.
+        *lock(&shared.area) = (top > 0.03 || bottom < 0.97).then_some((top, bottom));
+    }
+}
+
 fn first_frame(
     input: &mut ff::format::context::Input,
     video_index: usize,
@@ -2051,6 +2405,53 @@ mod tests {
         }
     }
 
+    /// Plays OMMATA_TEST_VIDEO (a file on a slow network share) for
+    /// OMMATA_TEST_SECS seconds, muted, and counts the freezes: stretches of
+    /// over 200 ms with no new frame. Stuttering shows as many short ones,
+    /// buffering as a few long ones. OMMATA_TEST_NO_READAHEAD=1 plays it
+    /// without the read-ahead, as before.
+    /// OMMATA_TEST_VIDEO=/run/user/1000/gvfs/.../clip.mkv cargo test --release slow_link -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn plays_over_a_slow_link() {
+        let secs: f64 = std::env::var("OMMATA_TEST_SECS")
+            .ok()
+            .and_then(|secs| secs.parse().ok())
+            .unwrap_or(20.0);
+        let (ctx, mut player) = open_test_player();
+        player.muted = true;
+        let started = std::time::Instant::now();
+        let (mut last_pts, mut last_change) = (f64::NAN, started);
+        let (mut freezes, mut frozen, mut buffering) = (Vec::new(), 0.0, 0.0);
+        let mut tick = started;
+        while started.elapsed().as_secs_f64() < secs && !player.at_end() {
+            update(&ctx, &mut player);
+            let now = std::time::Instant::now();
+            if player.buffering().is_some() {
+                buffering += (now - tick).as_secs_f64();
+            }
+            tick = now;
+            if player.frame_pts != last_pts {
+                let gap = (now - last_change).as_secs_f64();
+                if gap > 0.2 && !last_pts.is_nan() {
+                    freezes.push(gap);
+                    frozen += gap;
+                }
+                (last_pts, last_change) = (player.frame_pts, now);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let longest = freezes.iter().copied().fold(0.0, f64::max);
+        eprintln!(
+            "played to {:.1}s in {:.1}s: {} freezes, {frozen:.1}s frozen, longest {longest:.1}s, \
+             {buffering:.1}s buffering",
+            player.frame_pts,
+            started.elapsed().as_secs_f64(),
+            freezes.len(),
+        );
+        assert!(player.error.is_none(), "{:?}", player.error);
+    }
+
     /// The frame shown after an exact seek is the one FFmpeg decodes for that
     /// time, with matching colours (GPU path with OMMATA_TEST_GPU=1).
     /// OMMATA_TEST_VIDEO=clip.mp4 cargo test --release seek_frame -- --ignored --nocapture
@@ -2115,6 +2516,33 @@ mod tests {
             mean < 4.0,
             "GPU colours differ from FFmpeg by {mean:.2} on average"
         );
+    }
+
+    /// An HDR frame drawn (on the GPU path with OMMATA_TEST_GPU=1), tone-mapped
+    /// to SDR, saved as a PNG
+    /// to look at: OMMATA_TEST_GPU=1 OMMATA_TEST_VIDEO=hdr.mkv OMMATA_TEST_AT=600
+    /// OMMATA_TEST_DUMP=dir cargo test --release hdr_frame -- --ignored
+    #[test]
+    #[ignore]
+    fn hdr_frame() {
+        let at: f64 = std::env::var("OMMATA_TEST_AT").unwrap().parse().unwrap();
+        let dir = std::path::PathBuf::from(std::env::var_os("OMMATA_TEST_DUMP").unwrap());
+        let (ctx, mut player) = open_test_player();
+        pump(&ctx, &mut player, 0.5);
+        player.set_paused(true);
+        player.seek(at, true);
+        pump(&ctx, &mut player, 3.0);
+        let (pixels, [width, height]) = GPU
+            .with_borrow(|gpu| gpu.as_ref().map(|(_, gpu)| gpu.read_screen()))
+            .unwrap_or_else(|| {
+                let image = player.last_cpu.clone().expect("no CPU frame shown");
+                let size = [image.size[0] as u32, image.size[1] as u32];
+                (image.as_raw().to_vec(), size)
+            });
+        // The video shader draws the frame's top row first, so the rows GL
+        // reads back are already top-down.
+        let image = image::RgbaImage::from_raw(width, height, pixels).unwrap();
+        image.save(dir.join("hdr.png")).unwrap();
     }
 
     /// Playback must advance on its own (regression: the clock never started

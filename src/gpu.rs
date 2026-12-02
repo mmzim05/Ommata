@@ -378,6 +378,65 @@ void main() {
 }
 "#;
 
+/// HDR (PQ or HLG, BT.2020) to SDR: decode to light in units of SDR white
+/// (203 nits), convert the primaries to BT.709, bring highlights down to
+/// white along a soft shoulder that leaves the darker part as it is, and
+/// encode with the BT.1886 gamma SDR video uses. Scaling by the brightest
+/// channel keeps each colour's hue and saturation. SDR passes through.
+const TONE_MAP: &str = r#"
+uniform int u_transfer;
+uniform float u_peak;
+const float SDR_WHITE = 203.0;
+const float KNEE = 0.6;
+vec3 pq_to_light(vec3 signal) {
+    vec3 power = pow(clamp(signal, 0.0, 1.0), vec3(1.0 / 78.84375));
+    vec3 light = pow(
+        max(power - 0.8359375, 0.0) / (18.8515625 - 18.6875 * power),
+        vec3(1.0 / 0.1593017578125)
+    );
+    return light * 10000.0 / SDR_WHITE;
+}
+vec3 hlg_to_light(vec3 signal) {
+    vec3 scene;
+    for (int i = 0; i < 3; i++) {
+        float value = clamp(signal[i], 0.0, 1.0);
+        scene[i] = value <= 0.5
+            ? value * value / 3.0
+            : (exp((value - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;
+    }
+    // The reference display's system gamma at 1000 nits.
+    float luma = dot(scene, vec3(0.2627, 0.6780, 0.0593));
+    return scene * pow(max(luma, 1e-6), 0.2) * 1000.0 / SDR_WHITE;
+}
+vec3 bt2020_to_bt709(vec3 light) {
+    return vec3(
+        dot(light, vec3(1.6605, -0.5876, -0.0728)),
+        dot(light, vec3(-0.1246, 1.1329, -0.0083)),
+        dot(light, vec3(-0.0182, -0.1006, 1.1187))
+    );
+}
+float shoulder(float light, float peak) {
+    if (light <= KNEE || peak <= 1.0) {
+        return min(light, 1.0);
+    }
+    float over = (light - KNEE) / (1.0 - KNEE);
+    float top = (peak - KNEE) / (1.0 - KNEE);
+    return KNEE + (1.0 - KNEE) * min(over * (1.0 + over / (top * top)) / (1.0 + over), 1.0);
+}
+vec3 to_sdr(vec3 signal) {
+    if (u_transfer == 0) {
+        return signal;
+    }
+    vec3 light = u_transfer == 1 ? pq_to_light(signal) : hlg_to_light(signal);
+    light = max(bt2020_to_bt709(light), 0.0);
+    float brightest = max(max(light.r, light.g), light.b);
+    if (brightest > 0.0) {
+        light *= shoulder(brightest, u_peak / SDR_WHITE) / brightest;
+    }
+    return pow(light, vec3(1.0 / 2.4));
+}
+"#;
+
 const FRAGMENT_SHADER: &str = r#"
 #ifdef GL_ES
 precision highp float;
@@ -390,7 +449,7 @@ in vec2 v_uv;
 out vec4 f_color;
 void main() {
     vec3 yuv = vec3(texture(u_luma, v_uv).r, texture(u_chroma, v_uv).rg);
-    f_color = vec4(u_matrix * (yuv - u_offset), 1.0);
+    f_color = vec4(to_sdr(u_matrix * (yuv - u_offset)), 1.0);
 }
 "#;
 
@@ -551,7 +610,7 @@ void main() {
     // Back to the normalized values the clean path samples.
     float unit = float(1 << u_shift) / u_unorm;
     vec3 yuv = vec3(float(luma), chroma) * unit;
-    f_color = vec4(u_matrix * (yuv - u_offset), 1.0);
+    f_color = vec4(to_sdr(u_matrix * (yuv - u_offset)), 1.0);
 }
 "#;
 
@@ -615,7 +674,11 @@ struct GrainPasses {
 impl GrainPasses {
     fn new(gl: &glow::Context, version: ShaderVersion) -> Result<Self, String> {
         let chroma_program = program(gl, version, &format!("{GRAIN_COMMON}{CHROMA_GRAIN_SHADER}"))?;
-        let luma_program = program(gl, version, &format!("{GRAIN_COMMON}{LUMA_GRAIN_SHADER}"))?;
+        let luma_program = program(
+            gl,
+            version,
+            &format!("{GRAIN_COMMON}{TONE_MAP}{LUMA_GRAIN_SHADER}"),
+        )?;
         // SAFETY: GL calls on the current context.
         unsafe {
             Ok(Self {
@@ -713,6 +776,8 @@ pub struct Gpu {
     crop: Option<glow::UniformLocation>,
     matrix: Option<glow::UniformLocation>,
     offset: Option<glow::UniformLocation>,
+    transfer: Option<glow::UniformLocation>,
+    peak: Option<glow::UniformLocation>,
     /// The texture registered with egui, its id, and its current size.
     screen: Option<(glow::Texture, TextureId)>,
     screen_size: [u32; 2],
@@ -735,7 +800,7 @@ impl Gpu {
         if !version.is_new_shader_interface() {
             return Err("GLSL too old for the video shader".into());
         }
-        let program = program(&gl, version, FRAGMENT_SHADER)?;
+        let program = program(&gl, version, &format!("{TONE_MAP}{FRAGMENT_SHADER}"))?;
         // Without the grain passes, frames with film grain go to the CPU.
         let grain = GrainPasses::new(&gl, version)
             .inspect_err(|error| eprintln!("ommata: film grain shader unavailable: {error}"))
@@ -752,6 +817,8 @@ impl Gpu {
                 crop: gl.get_uniform_location(program, "u_crop"),
                 matrix: gl.get_uniform_location(program, "u_matrix"),
                 offset: gl.get_uniform_location(program, "u_offset"),
+                transfer: gl.get_uniform_location(program, "u_transfer"),
+                peak: gl.get_uniform_location(program, "u_peak"),
                 vertex_array: gl.create_vertex_array()?,
                 framebuffer: gl.create_framebuffer()?,
                 read_framebuffer: gl.create_framebuffer()?,
@@ -1221,6 +1288,11 @@ impl Gpu {
                 u,
                 v,
             );
+            int("u_transfer", colors.transfer as i32);
+            gl.uniform_1_f32(
+                gl.get_uniform_location(program, "u_peak").as_ref(),
+                colors.peak,
+            );
             let output = if direct { target } else { passes.full };
             gl.framebuffer_texture_2d(
                 glow::FRAMEBUFFER,
@@ -1307,6 +1379,8 @@ impl Gpu {
             gl.uniform_matrix_3_f32_slice(self.matrix.as_ref(), false, &colors.matrix);
             let [y, u, v] = colors.offset;
             gl.uniform_3_f32(self.offset.as_ref(), y, u, v);
+            gl.uniform_1_i32(self.transfer.as_ref(), colors.transfer as i32);
+            gl.uniform_1_f32(self.peak.as_ref(), colors.peak);
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(chroma.texture));
             gl.active_texture(glow::TEXTURE0);
@@ -1346,18 +1420,98 @@ struct Imported {
     texture: glow::Texture,
 }
 
-/// YUV to RGB conversion for the shader: rgb = matrix * (yuv - offset).
+/// YUV to RGB conversion for the shader: rgb = matrix * (yuv - offset),
+/// then HDR brought to SDR (see `TONE_MAP`).
 struct Colors {
     matrix: [f32; 9],
     offset: [f32; 3],
+    transfer: Transfer,
+    /// The brightest light in the video, in nits, for tone mapping.
+    peak: f32,
+}
+
+/// How the frame's values encode light, as the shader's `u_transfer`.
+#[derive(Clone, Copy)]
+enum Transfer {
+    Sdr = 0,
+    Pq = 1,
+    Hlg = 2,
+}
+
+/// Peak assumed when an HDR video doesn't say: what most are mastered to.
+const DEFAULT_PEAK: f32 = 1000.0;
+
+/// FFmpeg's AVContentLightMetadata (libavutil/mastering_display_metadata.h),
+/// which ffmpeg-sys doesn't bind.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ContentLight {
+    max_cll: u32,
+    max_fall: u32,
+}
+
+/// FFmpeg's AVMasteringDisplayMetadata, from the same header.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct MasteringDisplay {
+    display_primaries: [[ff::ffi::AVRational; 2]; 3],
+    white_point: [ff::ffi::AVRational; 2],
+    min_luminance: ff::ffi::AVRational,
+    max_luminance: ff::ffi::AVRational,
+    has_primaries: i32,
+    has_luminance: i32,
+}
+
+/// The brightest light in `frame`, in nits: its content light level
+/// (MaxCLL), else its mastering display's peak, else `DEFAULT_PEAK`.
+fn peak_of(frame: &ff::frame::Video) -> f32 {
+    use ff::ffi::{AVFrameSideDataType, av_frame_get_side_data, av_q2d};
+    // SAFETY: side data of these types holds the named structs, alive as
+    // long as the frame.
+    let content = unsafe {
+        let data = av_frame_get_side_data(
+            frame.as_ptr(),
+            AVFrameSideDataType::AV_FRAME_DATA_CONTENT_LIGHT_LEVEL,
+        );
+        (!data.is_null()).then(|| (*(*data).data.cast::<ContentLight>()).max_cll)
+    };
+    // SAFETY: as above.
+    let mastering = unsafe {
+        let data = av_frame_get_side_data(
+            frame.as_ptr(),
+            AVFrameSideDataType::AV_FRAME_DATA_MASTERING_DISPLAY_METADATA,
+        );
+        (!data.is_null())
+            .then(|| *(*data).data.cast::<MasteringDisplay>())
+            .filter(|metadata| metadata.has_luminance != 0)
+            .map(|metadata| av_q2d(metadata.max_luminance) as f32)
+    };
+    let peak = match (content, mastering) {
+        (Some(max_cll), _) if max_cll > 0 => max_cll as f32,
+        (_, Some(max_luminance)) if max_luminance > 0.0 => max_luminance,
+        _ => DEFAULT_PEAK,
+    };
+    peak.clamp(250.0, 10000.0)
 }
 
 /// Conversion for the frame's colour space and range. Unspecified HD video
 /// is BT.709, SD is BT.601, as players assume.
 fn colors(frame: &ff::frame::Video) -> Colors {
-    use ff::ffi::{AVColorRange, AVColorSpace};
+    use ff::ffi::{AVColorRange, AVColorSpace, AVColorTransferCharacteristic};
     // SAFETY: plain field reads on a valid frame.
-    let (space, range) = unsafe { ((*frame.as_ptr()).colorspace, (*frame.as_ptr()).color_range) };
+    let (space, range, trc) = unsafe {
+        let frame = frame.as_ptr();
+        (
+            (*frame).colorspace,
+            (*frame).color_range,
+            (*frame).color_trc,
+        )
+    };
+    let transfer = match trc {
+        AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084 => Transfer::Pq,
+        AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67 => Transfer::Hlg,
+        _ => Transfer::Sdr,
+    };
     let (red, blue) = match space {
         AVColorSpace::AVCOL_SPC_BT470BG
         | AVColorSpace::AVCOL_SPC_SMPTE170M
@@ -1391,6 +1545,11 @@ fn colors(frame: &ff::frame::Video) -> Colors {
             luma[0], luma[1], luma[2], cb[0], cb[1], cb[2], cr[0], cr[1], cr[2],
         ],
         offset: [black, 128.0 / 255.0, 128.0 / 255.0],
+        peak: match transfer {
+            Transfer::Sdr => DEFAULT_PEAK,
+            Transfer::Pq | Transfer::Hlg => peak_of(frame),
+        },
+        transfer,
     }
 }
 

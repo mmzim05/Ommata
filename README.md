@@ -42,13 +42,22 @@ window, or go fullscreen. EXIF rotation is applied for you.
 Play and scrub even 4K video. Hover the seek bar to preview any moment, step frame by
 frame with `Alt+,` and `Alt+.`, and zoom in with the scroll wheel or `Alt+=` like on a photo.
 
+Subtitles: the subtitles button in the player bar (or `Alt+S`) picks a film's own tracks
+(Blu-ray and DVD pictures, SubRip, ASS, WebVTT) or any `.srt`, `.ass` or `.vtt` file named
+after the video. On a widescreen film, a line that fits in the black bars moves there, off
+the picture. Settings › Video sets their style (outline, box, yellow) and size.
+
+HDR films (HDR10, HLG, Dolby Vision's HDR10 base) are tone-mapped, so they keep their colour
+on an ordinary screen.
+
 <img src="docs/screenshots/hover.webp" alt="Scrubbing a video with seek-bar thumbnails" width="800" />
 
 ### Trim clips to the exact frame
 
 Press `Alt+T`, drag the handles or press `Alt+I` and `Alt+O`, then save. The video is copied, not
 re-encoded, so it saves in a fraction of a second with no loss in quality. MP4 and MOV
-clips start on exactly the frame you chose, in any codec.
+clips start on exactly the frame you chose, in any codec. In MKV, WebM and other formats,
+H.264, HEVC and AV1 clips do too: only the frames up to the next keyframe are re-encoded.
 
 <img src="docs/screenshots/trim.webp" alt="Trimming a video and saving a copy" width="800" />
 
@@ -155,6 +164,7 @@ tag in the tag bar.
 | `Alt+T`          | Trim                      | `Esc`                 | Cancel crop                |
 | `Alt+I` `Alt+O`  | Set trim start / end      |                       |                            |
 | `Esc`            | Leave trim                |                       |                            |
+| `Alt+S`          | Next subtitles / off      |                       |                            |
 
 | Save           |                                                     |
 | -------------- | --------------------------------------------------- |
@@ -213,7 +223,7 @@ files play but can't be trimmed.
 On Arch:
 
 ```sh
-sudo pacman -S --needed git rust meson ninja nasm libva x264 x265
+sudo pacman -S --needed git rust meson ninja nasm libva x264 x265 svt-av1
 git clone https://github.com/mmzim05/Ommata
 cd Ommata
 ./scripts/build-ffmpeg.sh   # a minimal FFmpeg, linked into the binary

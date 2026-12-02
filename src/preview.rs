@@ -28,6 +28,7 @@ pub struct Preview {
     /// Keyframe shown for each requested time (rounded to 10 ms).
     lookup: HashMap<i64, i64>,
     shown: Option<i64>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Preview {
@@ -43,16 +44,23 @@ impl Preview {
                     eprintln!("ommata: preview {}: {error}", path.display());
                 }
             });
-        if let Err(error) = spawned {
-            eprintln!("ommata: preview thread: {error}");
-        }
+        let thread = spawned
+            .inspect_err(|error| eprintln!("ommata: preview thread: {error}"))
+            .ok();
         Self {
             request,
             receiver,
             cache: HashMap::new(),
             lookup: HashMap::new(),
             shown: None,
+            thread,
         }
+    }
+
+    /// The decoder thread, for waiting until it has closed the file (it
+    /// exits once this preview is dropped).
+    pub fn take_thread(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        self.thread.take()
     }
 
     /// Thumbnail for `time`: returns the best one available now and asks the

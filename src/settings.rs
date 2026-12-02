@@ -25,6 +25,45 @@ pub struct Settings {
     pub wave_max: f32,
     /// 0 = raw levels, 1 = heavily smoothed.
     pub wave_smooth: f32,
+    /// How subtitles are drawn.
+    pub subtitle_style: SubtitleStyle,
+    /// Subtitle size, 1 = normal.
+    pub subtitle_size: f32,
+}
+
+/// How text subtitles are drawn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SubtitleStyle {
+    /// White with a black outline.
+    Outline,
+    /// White on a dark box.
+    Box,
+    /// Yellow with a black outline.
+    Yellow,
+}
+
+impl SubtitleStyle {
+    pub const ALL: [Self; 3] = [Self::Outline, Self::Box, Self::Yellow];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Outline => "Outline",
+            Self::Box => "Box",
+            Self::Yellow => "Yellow",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Outline => "outline",
+            Self::Box => "box",
+            Self::Yellow => "yellow",
+        }
+    }
+
+    fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|style| style.id() == id)
+    }
 }
 
 impl Default for Settings {
@@ -38,6 +77,8 @@ impl Default for Settings {
             wave_min: 3.0,
             wave_max: 22.0,
             wave_smooth: 0.3,
+            subtitle_style: SubtitleStyle::Outline,
+            subtitle_size: 1.0,
         }
     }
 }
@@ -104,6 +145,14 @@ impl Settings {
                 "wave_smooth" => {
                     settings.wave_smooth = value.parse().unwrap_or(settings.wave_smooth);
                 }
+                "subtitle_style" => {
+                    if let Some(style) = SubtitleStyle::from_id(value) {
+                        settings.subtitle_style = style;
+                    }
+                }
+                "subtitle_size" => {
+                    settings.subtitle_size = value.parse().unwrap_or(settings.subtitle_size);
+                }
                 _ => {}
             }
         }
@@ -115,6 +164,7 @@ impl Settings {
         self.wave_max = self.wave_max.clamp(2.0, 40.0);
         self.wave_min = self.wave_min.clamp(1.0, self.wave_max);
         self.wave_smooth = self.wave_smooth.clamp(0.0, 1.0);
+        self.subtitle_size = self.subtitle_size.clamp(0.5, 2.0);
         self
     }
 
@@ -138,13 +188,15 @@ impl Settings {
         quick
             + &format!(
                 "check_updates = {}\nwaveform = {}\nwave_style = {}\nwave_min = {}\n\
-                 wave_max = {}\nwave_smooth = {}\n",
+                 wave_max = {}\nwave_smooth = {}\nsubtitle_style = {}\nsubtitle_size = {}\n",
                 self.check_updates,
                 self.waveform,
                 if self.wave_filled { "filled" } else { "bars" },
                 self.wave_min,
                 self.wave_max,
-                self.wave_smooth
+                self.wave_smooth,
+                self.subtitle_style.id(),
+                self.subtitle_size
             )
             + &self.keys.to_settings()
     }
@@ -161,6 +213,8 @@ mod tests {
         settings.quick_tags[4] = "Shot/Motion".into();
         settings.check_updates = false;
         settings.wave_filled = true;
+        settings.subtitle_style = SubtitleStyle::Box;
+        settings.subtitle_size = 1.4;
         settings.keys.set(crate::keys::Action::Mute, Vec::new());
         assert_eq!(Settings::parse(&settings.to_text()), settings);
     }

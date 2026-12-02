@@ -18,6 +18,19 @@ fn shoot(
     size: [u32; 2],
     path: &Path,
 ) {
+    shoot_with(app, ctx, painter, gl, size, path, Vec::new());
+}
+
+/// `shoot`, with `events` (a click, say) given on the first frame.
+fn shoot_with(
+    app: &mut App,
+    ctx: &egui::Context,
+    painter: &mut egui_glow::Painter,
+    gl: &glow::Context,
+    size: [u32; 2],
+    path: &Path,
+    mut events: Vec<egui::Event>,
+) {
     let mut frame = eframe::Frame::_new_kittest();
     let mut output = None;
     // A few frames: layouts measure themselves on the first.
@@ -27,6 +40,7 @@ fn shoot(
                 Pos2::ZERO,
                 vec2(size[0] as f32, size[1] as f32),
             )),
+            events: std::mem::take(&mut events),
             ..Default::default()
         };
         let mut full = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
@@ -56,7 +70,9 @@ fn shoot(
                 Some(rb),
             );
             gl.viewport(0, 0, size[0] as i32, size[1] as i32);
-            gl.clear_color(0.0, 0.0, 0.0, 1.0);
+            // The window's own background, as eframe clears it.
+            let [r, g, b, a] = eframe::App::clear_color(app, &ctx.global_style().visuals);
+            gl.clear_color(r, g, b, a);
             gl.clear(glow::COLOR_BUFFER_BIT);
             painter.paint_and_update_textures(
                 size,
@@ -143,4 +159,106 @@ fn page_screenshots() {
             shoot(&mut app, &ctx, &mut painter, &gl, [1280, 720], &path);
         }
     }
+}
+
+/// A film with its subtitles on, at OMMATA_SHOT_AT seconds, with the bars
+/// faded out and then shown: OMMATA_SHOTS=dir OMMATA_SHOT_FILE=film.mkv
+/// OMMATA_SHOT_AT=612 cargo test --release subtitle_screenshots -- --ignored
+/// (OMMATA_SHOT_TRACK picks the track, 0 by default.)
+#[test]
+#[ignore]
+fn subtitle_screenshots() {
+    let dir = PathBuf::from(std::env::var("OMMATA_SHOTS").unwrap());
+    let file = PathBuf::from(std::env::var("OMMATA_SHOT_FILE").unwrap());
+    let at: f64 = std::env::var("OMMATA_SHOT_AT").unwrap().parse().unwrap();
+    let track: usize = std::env::var("OMMATA_SHOT_TRACK")
+        .ok()
+        .and_then(|track| track.parse().ok())
+        .unwrap_or(0);
+    let (_context, gl) = crate::gpu::headless::context();
+    let mut painter = egui_glow::Painter::new(gl.clone(), "", None, false).unwrap();
+    let ctx = egui::Context::default();
+    let creation = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&creation, Loader::new(), None);
+    // OMMATA_SHOT_STYLE: outline, box or yellow.
+    if let Ok(style) = std::env::var("OMMATA_SHOT_STYLE") {
+        app.settings.subtitle_style = SubtitleStyle::ALL
+            .into_iter()
+            .find(|candidate| candidate.label().eq_ignore_ascii_case(&style))
+            .unwrap();
+    }
+    app.open_path(&ctx, &file);
+    let size = [1600, 900];
+    let name = std::env::var("OMMATA_SHOT_NAME").unwrap_or_else(|_| "subtitles".into());
+    let shot = dir.join(format!("{name}.png"));
+    let mut ready = false;
+    for _ in 0..200 {
+        shoot(&mut app, &ctx, &mut painter, &gl, size, &shot);
+        let Some((_, player)) = &mut app.player else {
+            continue;
+        };
+        if !ready && player.info.is_some() {
+            player.choose_subtitles(Some(track));
+            player.set_paused(true);
+            player.seek(at, true);
+            ready = true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    // The bars faded out: the borders go black.
+    app.chrome_until = 0.0;
+    for _ in 0..40 {
+        shoot(&mut app, &ctx, &mut painter, &gl, size, &shot);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    // The trim handles, with the bars shown.
+    let duration = app.player.as_ref().unwrap().1.duration();
+    app.trims.insert(
+        file.clone(),
+        Trim {
+            start: duration * 0.2,
+            end: duration * 0.7,
+        },
+    );
+    app.trim_mode = true;
+    for _ in 0..20 {
+        app.chrome_until = ctx.input(|input| input.time) + 60.0;
+        shoot(
+            &mut app,
+            &ctx,
+            &mut painter,
+            &gl,
+            size,
+            &dir.join(format!("{name}-trim.png")),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    // The subtitles menu, opened from its button in the bottom bar.
+    app.trim_mode = false;
+    let button: Rect = ctx
+        .data(|data| data.get_temp(Id::unique(SUBTITLES_BUTTON)))
+        .expect("no subtitles button");
+    let click = |pressed| egui::Event::PointerButton {
+        pos: button.center(),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let events = vec![
+        egui::Event::PointerMoved(button.center()),
+        click(true),
+        click(false),
+    ];
+    app.chrome_until = ctx.input(|input| input.time) + 60.0;
+    let menu = dir.join(format!("{name}-menu.png"));
+    shoot_with(&mut app, &ctx, &mut painter, &gl, size, &menu, events);
+    shoot(&mut app, &ctx, &mut painter, &gl, size, &menu);
+    let (_, player) = app.player.as_ref().unwrap();
+    eprintln!(
+        "at {:.2}s, area {:?}, track {:?}, cues {}",
+        player.shown_time(),
+        player.picture_area(),
+        player.subtitles().chosen(),
+        player.subtitles().due(player.shown_time()).len()
+    );
 }

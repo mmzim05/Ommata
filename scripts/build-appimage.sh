@@ -2,7 +2,7 @@
 set -euo pipefail
 # Package ommata as an AppImage in target/appimage, with linuxdeploy.
 # An AppImage only runs on systems whose glibc is at least as new as the
-# build machine's. x264 and x265 are bundled; libva and libdrm come from the
+# build machine's. x264, x265 and SVT-AV1 are bundled; libva and libdrm come from the
 # host so they match its GPU driver, and graphics and audio libraries always
 # come from the host.
 

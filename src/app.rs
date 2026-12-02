@@ -6,8 +6,10 @@ use crate::keys::{self, Action, Chord, Keymap};
 use crate::library::{self, Kind};
 use crate::media::{self, MediaKeys};
 use crate::picture::{self, Decoded, Edit};
-use crate::settings::Settings;
+use crate::readahead;
+use crate::settings::{Settings, SubtitleStyle};
 use crate::sidecar::{self, Meta};
+use crate::subtitle;
 use crate::tags::{self, Filter};
 use crate::theme::{Theme, lerp};
 use crate::trim::{self, Progress};
@@ -239,6 +241,8 @@ pub struct App {
     /// and the tag bar's height: pages open below both, whether or not the
     /// tag bar shows.
     top_bar_bottom: Option<f32>,
+    /// Top of the bottom bar while it shows, for keeping subtitles above it.
+    bottom_bar_top: Option<f32>,
     tag_bar_height: f32,
     /// What Help's key search holds.
     help_search: String,
@@ -275,6 +279,18 @@ pub struct App {
     confirm_trash: Option<bool>,
     /// Trash without asking until ommata closes, for clearing out a folder.
     trash_without_asking: bool,
+    /// Subtitles chosen with `Alt+S`: off, or on in a language (or the first
+    /// track when it has none), carried to the next video.
+    subtitle_choice: Option<Option<String>>,
+    /// The video the choice was last applied to, once its tracks were known.
+    subtitles_for: Option<PathBuf>,
+    /// Textures of the picture subtitles on screen, by cue and part.
+    subtitle_textures: HashMap<(u64, usize), TextureHandle>,
+    /// The current file couldn't go to the trash (a network share has none):
+    /// asking whether to delete it for good, with the trash's error.
+    confirm_delete: Option<String>,
+    /// A file to save over that has no trash to keep its original in.
+    confirm_overwrite: Option<PathBuf>,
     /// Help or Settings, open over everything.
     page: Option<Page>,
     /// The Keybinds list is waiting for a key.
@@ -388,6 +404,7 @@ impl App {
             loads_due: None,
             copied_tags: None,
             top_bar_bottom: None,
+            bottom_bar_top: None,
             tag_bar_height: 46.0,
             help_search: String::new(),
             held: None,
@@ -412,6 +429,11 @@ impl App {
             confirm_quit: false,
             confirm_trash: None,
             trash_without_asking: false,
+            confirm_delete: None,
+            confirm_overwrite: None,
+            subtitle_choice: None,
+            subtitles_for: None,
+            subtitle_textures: HashMap::new(),
             page: None,
             rebinding: None,
             rename: None,
@@ -813,7 +835,8 @@ impl App {
 
     fn wave_columns(&mut self, columns: usize, duration: f64) -> Option<&[f32]> {
         let (_, waveform) = self.wave.as_ref()?;
-        if waveform.none.load(Relaxed) {
+        // Only a finished waveform shows, so it never changes shape.
+        if waveform.none.load(Relaxed) || !waveform.done.load(Relaxed) {
             return None;
         }
         let smooth = self.settings.wave_smooth;
@@ -969,7 +992,11 @@ impl App {
                     self.notify(ctx, message);
                     self.reload_listing(ctx, &out);
                 }
-                Err(error) => self.notify(ctx, format!("Save failed: {error}")),
+                Err(error) => {
+                    self.notify(ctx, format!("Save failed: {error}"));
+                    // Saving over closed the video; show it again.
+                    self.start_loads(ctx);
+                }
             }
         } else if self.job.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
@@ -979,6 +1006,13 @@ impl App {
     // ---- saving -------------------------------------------------------------
 
     fn save(&mut self, ctx: &egui::Context, mode: SaveMode) {
+        self.start_save(ctx, mode, false);
+    }
+
+    /// Save the current file's edits. Saving over a file whose drive has no
+    /// trash (a network share) loses the original for good, so it waits for
+    /// `confirmed`, asked in `overwrite_dialog`.
+    fn start_save(&mut self, ctx: &egui::Context, mode: SaveMode, confirmed: bool) {
         if self.job.is_some() {
             return;
         }
@@ -1005,6 +1039,11 @@ impl App {
             self.notify(ctx, format!("{name} already exists. Use Save copy"));
             return;
         }
+        let trash = readahead::has_trash(&src);
+        if mode == SaveMode::Overwrite && !trash && !confirmed {
+            self.confirm_overwrite = Some(src);
+            return;
+        }
         let progress = Arc::new(Progress::default());
         let handle = match library::kind(&src) {
             Some(Kind::Image) => {
@@ -1015,7 +1054,7 @@ impl App {
                 let edit = self.edits.get(&src).copied().unwrap_or_default();
                 let (source, thread_ctx) = (src.clone(), ctx.clone());
                 std::thread::spawn(move || {
-                    let result = save_to(&source, &dst, mode, |temp| {
+                    let result = save_to(&source, &dst, mode, trash, |temp| {
                         picture::save(&source, temp, &edit)
                     });
                     thread_ctx.request_repaint();
@@ -1040,10 +1079,16 @@ impl App {
                 let Some(trim) = self.trims.get(&src).copied().or(whole) else {
                     return;
                 };
+                if mode == SaveMode::Overwrite {
+                    // Saving over renames the original aside, which a
+                    // network share (SMB) refuses while the file is open.
+                    // The player reopens once the job is done.
+                    self.release_file(&src);
+                }
                 let (source, thread_ctx) = (src.clone(), ctx.clone());
                 let job_progress = progress.clone();
                 std::thread::spawn(move || {
-                    let result = save_to(&source, &dst, mode, |temp| {
+                    let result = save_to(&source, &dst, mode, trash, |temp| {
                         trim::export(&source, temp, trim.start, trim.end, turns, job_progress)
                     });
                     thread_ctx.request_repaint();
@@ -1144,8 +1189,13 @@ impl App {
             self.notify(ctx, format!("{name} already exists"));
             return;
         }
+        // The player reads its file by path (previews, waveform), so it
+        // reopens on the new name where it was.
+        let resume = self.release_file(&old);
         if let Err(error) = std::fs::rename(&old, &new) {
             self.notify(ctx, format!("Couldn't rename: {error}"));
+            self.start_loads(ctx);
+            self.resume(resume);
             return;
         }
         if let Err(error) = sidecar::follow_rename(&old, &new) {
@@ -1163,19 +1213,8 @@ impl App {
         if let Some(trim) = self.trims.remove(&old) {
             self.trims.insert(new.clone(), trim);
         }
-        // The player reads its file by path (previews, waveform), so it
-        // reopens on the new name where it was.
-        let resume = self
-            .player
-            .take()
-            .filter(|(open, _)| *open == old)
-            .map(|(_, player)| (player.position, player.paused));
-        self.wave = None;
         self.reload_listing(ctx, &new);
-        if let (Some((position, paused)), Some((_, player))) = (resume, &mut self.player) {
-            player.seek(position, true);
-            player.set_paused(paused);
-        }
+        self.resume(resume);
         self.notify(ctx, format!("Renamed to {name}"));
     }
 
@@ -1196,9 +1235,7 @@ impl App {
         let Some(path) = self.current().cloned() else {
             return;
         };
-        if self.player.as_ref().is_some_and(|(open, _)| *open == path) {
-            self.player = None;
-        }
+        self.release_file(&path);
         match trash::delete(&path) {
             Ok(()) => {
                 // Its tags go to the trash with it, to come back together.
@@ -1207,27 +1244,100 @@ impl App {
                 {
                     eprintln!("ommata: trash {}: {error}", sidecar.display());
                 }
-                self.edits.remove(&path);
-                self.trims.remove(&path);
-                self.images.remove(&path);
-                self.meta.remove(&path);
-                self.listing.retain(|file| *file != path);
-                self.files.remove(self.index);
-                let name = path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .to_string();
-                self.notify(ctx, format!("Moved {name} to trash"));
-                self.go(
-                    ctx,
-                    after_removal(self.index, self.files.len(), self.last_step),
-                );
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let message = format!("Moved {name} to trash");
+                self.forget_removed(ctx, &path, message);
             }
             Err(error) => {
-                self.notify(ctx, format!("Couldn't trash: {error}"));
+                // Network shares (SMB, SFTP) have no trash: offer to delete
+                // for good, as Files does.
+                self.confirm_delete = Some(error.to_string());
                 self.go(ctx, self.index);
             }
+        }
+    }
+
+    /// Delete the current file for good, with its tags: for a file that
+    /// can't go to the trash.
+    fn delete_current(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.current().cloned() else {
+            return;
+        };
+        self.release_file(&path);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                if let Some(sidecar) = sidecar::find(&path)
+                    && let Err(error) = std::fs::remove_file(&sidecar)
+                {
+                    eprintln!("ommata: delete {}: {error}", sidecar.display());
+                }
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                let message = format!("Deleted {name}");
+                self.forget_removed(ctx, &path, message);
+            }
+            Err(error) => {
+                self.notify(ctx, format!("Couldn't delete: {error}"));
+                self.go(ctx, self.index);
+            }
+        }
+    }
+
+    /// Drop everything held for `path`, which is gone, and move on.
+    fn forget_removed(&mut self, ctx: &egui::Context, path: &Path, message: String) {
+        self.edits.remove(path);
+        self.trims.remove(path);
+        self.images.remove(path);
+        self.meta.remove(path);
+        self.listing.retain(|file| file != path);
+        self.files.remove(self.index);
+        self.notify(ctx, message);
+        self.go(
+            ctx,
+            after_removal(self.index, self.files.len(), self.last_step),
+        );
+    }
+
+    /// Close everything reading `path` (player, hover previews, waveform)
+    /// and wait, up to 3 s, until the file is closed: a network share (SMB)
+    /// refuses to rename or delete a file that is still open. Returns where
+    /// a video was and whether it was paused, for `resume`.
+    fn release_file(&mut self, path: &Path) -> Option<(f64, bool)> {
+        let mut threads = Vec::new();
+        let mut resume = None;
+        if let Some((_, player)) = self.player.take_if(|(open, _)| open == path) {
+            resume = Some((player.position, player.paused));
+            threads.extend(player.close());
+        }
+        if let Some(player) = self
+            .held
+            .as_mut()
+            .filter(|held| held.path == path)
+            .and_then(|held| held.player.take())
+        {
+            threads.extend(player.close());
+        }
+        let wave = self.wave.take_if(|(open, _)| open == path);
+        self.wave_cache = None;
+        if let Some((_, wave)) = &wave {
+            wave.cancel();
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline
+            && !(threads.iter().all(std::thread::JoinHandle::is_finished)
+                && wave
+                    .as_ref()
+                    .is_none_or(|(_, wave)| wave.done.load(Relaxed)))
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        resume
+    }
+
+    /// Put a reopened video back where `release_file` found it.
+    fn resume(&mut self, resume: Option<(f64, bool)>) {
+        if let (Some((position, paused)), Some((_, player))) = (resume, &mut self.player) {
+            player.seek(position, true);
+            player.set_paused(paused);
         }
     }
 
@@ -1444,7 +1554,12 @@ impl App {
                 return;
             }
         }
-        if self.confirm_quit || self.confirm_trash.is_some() || self.page.is_some() {
+        if self.confirm_quit
+            || self.confirm_trash.is_some()
+            || self.confirm_delete.is_some()
+            || self.confirm_overwrite.is_some()
+            || self.page.is_some()
+        {
             return;
         }
         // A button keeps the focus a click gave it, and would take Space and
@@ -1666,6 +1781,7 @@ impl App {
             Action::RotateLeft => self.rotate(false),
             Action::Flip => self.flip(),
             Action::Trim => self.toggle_trim(ctx),
+            Action::Subtitles => self.cycle_subtitles(ctx),
             Action::TrimStart | Action::TrimEnd => {
                 if let Some((_, player)) = &self.player {
                     let position = player.position;
@@ -1733,6 +1849,67 @@ impl App {
         }
     }
 
+    /// Next subtitle track of the video, then off; the choice (by language)
+    /// carries over to the videos opened after.
+    fn cycle_subtitles(&mut self, ctx: &egui::Context) {
+        let Some((_, player)) = &mut self.player else {
+            return;
+        };
+        let tracks = player.subtitles().tracks();
+        if tracks.is_empty() {
+            self.notify(ctx, "No subtitles");
+            return;
+        }
+        let next = match player.subtitles().chosen() {
+            None => Some(0),
+            Some(index) if index + 1 < tracks.len() => Some(index + 1),
+            Some(_) => None,
+        };
+        self.pick_subtitles(next);
+        let message = match next {
+            Some(index) => format!(
+                "Subtitles: {} ({} of {})",
+                tracks[index].label,
+                index + 1,
+                tracks.len()
+            ),
+            None => "Subtitles off".to_string(),
+        };
+        self.notify(ctx, message);
+    }
+
+    /// Show subtitle track `index` of the current video, or none; the choice
+    /// (by language) carries over to the videos opened after.
+    fn pick_subtitles(&mut self, index: Option<usize>) {
+        let Some((_, player)) = &mut self.player else {
+            return;
+        };
+        let tracks = player.subtitles().tracks();
+        player.choose_subtitles(index);
+        self.subtitle_choice = index
+            .and_then(|index| tracks.get(index))
+            .map(|track| track.language.clone());
+    }
+
+    /// Turn on the subtitles chosen for an earlier video: the first track in
+    /// the same language, or the first track if that one had none.
+    fn apply_subtitle_choice(&mut self) {
+        let (Some(choice), Some((_, player))) = (self.subtitle_choice.clone(), &mut self.player)
+        else {
+            return;
+        };
+        let tracks = player.subtitles().tracks();
+        let index = match &choice {
+            Some(language) => tracks
+                .iter()
+                .position(|track| track.language.as_ref() == Some(language)),
+            None => (!tracks.is_empty()).then_some(0),
+        };
+        if index.is_some() {
+            player.choose_subtitles(index);
+        }
+    }
+
     fn toggle_play(&mut self) {
         let trim = self
             .current()
@@ -1772,8 +1949,10 @@ impl App {
     fn canvas(&mut self, ui: &mut egui::Ui, rect: Rect) {
         let palette = self.theme.palette;
         let response = ui.interact(rect, Id::unique("canvas"), Sense::click_and_drag());
+        // Double-click fits the picture to the window again after zooming.
         if response.double_clicked() && self.crop.is_none() {
-            toggle_fullscreen(ui.ctx());
+            self.zoom = None;
+            self.pan = Vec2::ZERO;
         }
         let Some(path) = self.current().cloned() else {
             self.empty_state(ui, rect);
@@ -1813,11 +1992,25 @@ impl App {
                 };
                 // The file's own turn (phone video) and the user's.
                 let turns = (info.turns + self.turns_of(&path)) % 4;
-                let mut size = vec2(info.size[0] as f32, info.size[1] as f32);
+                let video_size = vec2(info.size[0] as f32, info.size[1] as f32);
+                // Black bars baked into the frame are cropped away, so the
+                // window shows around the picture as around any other.
+                // Unturned only: the bars are rows of the decoded frame.
+                let (top, bottom) = player
+                    .picture_area()
+                    .filter(|_| turns == 0)
+                    .unwrap_or((0.0, 1.0));
+                let mut size = vec2(video_size.x, video_size.y * (bottom - top));
                 if turns % 2 == 1 {
                     size = vec2(size.y, size.x);
                 }
-                let frame_rect = self.zoom_view(ui, rect, rect, &response, size, f32::INFINITY);
+                let shown_rect = self.zoom_view(ui, rect, rect, &response, size, f32::INFINITY);
+                // The whole frame, bars included, reaching past the picture.
+                let full_height = shown_rect.height() / (bottom - top);
+                let frame_rect = Rect::from_min_size(
+                    pos2(shown_rect.left(), shown_rect.top() - top * full_height),
+                    vec2(shown_rect.width(), full_height),
+                );
                 // Decode at the size shown, zoomed in or not; the decoder
                 // never goes past the video's own resolution. It decodes
                 // before turning, so a quarter turn swaps the sides.
@@ -1851,14 +2044,198 @@ impl App {
                 }
                 self.video_target = Some(target);
                 let shape = turned_image(texture, frame_rect, turns);
+                let shape = if (top, bottom) == (0.0, 1.0) {
+                    shape
+                } else {
+                    cropped_rows(texture, shown_rect, top, bottom)
+                };
                 ui.painter().add(shape.clone());
                 self.drew(&path, shape, None);
+                if turns == 0 {
+                    self.draw_subtitles(ui, rect, frame_rect, video_size);
+                }
+                // A network file catching up: say so over the held frame.
+                if let Some(done) = self
+                    .player
+                    .as_ref()
+                    .and_then(|(_, player)| player.buffering())
+                {
+                    let text = format!("Buffering… {:.0}%", done * 100.0);
+                    let painter = ui.painter();
+                    let galley =
+                        painter.layout_no_wrap(text, FontId::proportional(15.0), palette.fg);
+                    let pill =
+                        Rect::from_center_size(rect.center(), galley.size() + vec2(28.0, 14.0));
+                    painter.rect_filled(
+                        pill,
+                        CornerRadius::same(14),
+                        palette.surface.gamma_multiply(0.9),
+                    );
+                    painter.galley(pill.center() - galley.size() / 2.0, galley, palette.fg);
+                }
                 if response.clicked() {
                     self.toggle_play();
                 }
             }
             None => {}
         }
+    }
+
+    /// Draw the subtitles due at the frame on screen over `frame`, the
+    /// picture's rect inside the canvas `area`. A line that fits in the empty
+    /// space below the picture (above, for a line at the top) moves there,
+    /// off the film; one that doesn't stays on it.
+    fn draw_subtitles(&mut self, ui: &egui::Ui, area: Rect, frame: Rect, video_size: Vec2) {
+        let Some((_, player)) = &self.player else {
+            return;
+        };
+        let cues = player.subtitles().due(player.shown_time());
+        // The film itself: the frame without bars baked into it.
+        let film = player.picture_area().map_or(frame, |(top, bottom)| {
+            let y = |fraction: f32| frame.top() + fraction * frame.height();
+            Rect::from_x_y_ranges(frame.x_range(), y(top)..=y(bottom))
+        });
+        // Textures live only while their cue shows.
+        self.subtitle_textures
+            .retain(|(id, _), _| cues.iter().any(|cue| cue.id == *id));
+        if cues.is_empty() {
+            return;
+        }
+        let margin = (film.height() * 0.03).clamp(6.0, 24.0);
+        // Above the bars while they show (last frame's, as the canvas is
+        // drawn first).
+        let area = Rect::from_x_y_ranges(
+            area.x_range(),
+            area.top()
+                ..=self
+                    .bottom_bar_top
+                    .map_or(area.bottom(), |top| top.min(area.bottom())),
+        );
+        let below = Rect::from_x_y_ranges(film.x_range(), film.bottom()..=area.bottom());
+        let above = Rect::from_x_y_ranges(film.x_range(), area.top()..=film.top());
+        let settings = &self.settings;
+        // Where a block of `size`, naturally at `natural`, goes.
+        let place = |natural: Rect| -> Rect {
+            let lower = natural.center().y > film.center().y;
+            let space = if lower { below } else { above };
+            // Inside a bar a line needs only a little air above and below.
+            let fits = space.height() >= natural.height() + 2.0 * BAR_PADDING;
+            let moved = fits;
+            let mut placed = if moved {
+                natural.translate(vec2(0.0, space.center().y - natural.center().y))
+            } else {
+                natural
+            };
+            // Never off the window.
+            if placed.bottom() > area.bottom() - margin {
+                placed = placed.translate(vec2(0.0, area.bottom() - margin - placed.bottom()));
+            }
+            if placed.top() < area.top() + margin {
+                placed = placed.translate(vec2(0.0, area.top() + margin - placed.top()));
+            }
+            placed
+        };
+        let painter = ui.painter();
+        let mut lines = Vec::new();
+        for cue in &cues {
+            // Picture cues: their canvas, scaled to cover the video and
+            // centred on it (a 1080p track on 4K video, or on a cropped
+            // encode), then to the screen.
+            let [canvas_w, canvas_h] = cue.canvas;
+            let to_video = (video_size.x / canvas_w.max(1.0)).max(video_size.y / canvas_h.max(1.0));
+            let offset = (video_size - vec2(canvas_w, canvas_h) * to_video) / 2.0;
+            let to_screen = frame.width() / video_size.x.max(1.0);
+            let mut parts = Vec::new();
+            for (index, part) in cue.parts.iter().enumerate() {
+                match part {
+                    crate::subtitle::Part::Bitmap { image, rect } => {
+                        let min = frame.min + (offset + rect.min.to_vec2() * to_video) * to_screen;
+                        let shown = Rect::from_min_size(min, rect.size() * to_video * to_screen);
+                        parts.push((index, image, shown));
+                    }
+                    crate::subtitle::Part::Text(text) => lines.push(text.as_str()),
+                }
+            }
+            let Some(union) = parts
+                .iter()
+                .map(|(_, _, rect)| *rect)
+                .reduce(|a, b| a.union(b))
+            else {
+                continue;
+            };
+            // Resize about the block's centre, then place it.
+            let scale = settings.subtitle_size;
+            let sized = Rect::from_center_size(union.center(), union.size() * scale);
+            let placed = place(sized);
+            for (index, image, shown) in parts {
+                let texture = self
+                    .subtitle_textures
+                    .entry((cue.id, index))
+                    .or_insert_with(|| {
+                        ui.ctx()
+                            .load_texture("subtitle", (**image).clone(), TextureOptions::LINEAR)
+                    });
+                let rect = Rect::from_min_size(
+                    placed.min + (shown.min - union.min) * scale,
+                    shown.size() * scale,
+                );
+                painter.image(
+                    texture.id(),
+                    rect,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+        }
+        if lines.is_empty() {
+            return;
+        }
+        // Text cues: one centred block, styled.
+        let size = (film.height() * 0.05 * settings.subtitle_size).max(12.0);
+        let mut job = egui::text::LayoutJob::simple(
+            lines.join("\n"),
+            FontId::proportional(size),
+            match settings.subtitle_style {
+                SubtitleStyle::Yellow => SUBTITLE_YELLOW,
+                SubtitleStyle::Outline | SubtitleStyle::Box => Color32::WHITE,
+            },
+            frame.width() * 0.85,
+        );
+        job.halign = egui::Align::Center;
+        let galley = painter.layout_job(job);
+        let natural = Rect::from_center_size(
+            pos2(
+                film.center().x,
+                film.bottom() - film.height() * 0.06 - galley.size().y / 2.0,
+            ),
+            galley.size(),
+        );
+        let placed = place(natural);
+        // A centred job lays out around x = 0.
+        let origin = pos2(placed.center().x, placed.top());
+        match settings.subtitle_style {
+            SubtitleStyle::Box => {
+                let pad = size * 0.25;
+                painter.rect_filled(
+                    placed.expand2(vec2(pad * 1.6, pad)),
+                    CornerRadius::same(4),
+                    Color32::from_black_alpha(190),
+                );
+            }
+            SubtitleStyle::Outline | SubtitleStyle::Yellow => {
+                let width = (size * 0.08).clamp(1.5, 3.5);
+                for step in 0..12 {
+                    let angle = step as f32 * std::f32::consts::TAU / 12.0;
+                    let shift = vec2(angle.cos(), angle.sin()) * width;
+                    painter.galley_with_override_text_color(
+                        origin + shift,
+                        galley.clone(),
+                        Color32::BLACK,
+                    );
+                }
+            }
+        }
+        painter.galley(origin, galley, Color32::WHITE);
     }
 
     /// Note what the canvas drew for `path`: the file left before it needs
@@ -2691,8 +3068,24 @@ impl App {
             return;
         };
         let width = (ctx.content_rect().width() - 32.0).min(900.0);
-        // Fixed layout: play, time, mute and volume take ~256 px.
-        let timeline_width = (width - 24.0 - 256.0).max(40.0);
+        let has_subtitles = self
+            .player
+            .as_ref()
+            .is_some_and(|(_, player)| !player.subtitles().tracks().is_empty());
+        // The seek bar takes what the other items leave: play, the time,
+        // subtitles, mute and the volume bar, with the gaps between them.
+        // The time is measured at its widest, the duration on both sides.
+        let time_width = ctx.fonts_mut(|fonts| {
+            let text = format!("{0} / {0}", fmt_time(duration));
+            fonts
+                .layout_no_wrap(text, FontId::monospace(12.0), Color32::WHITE)
+                .size()
+                .x
+        });
+        let icons = if has_subtitles { 3.0 } else { 2.0 };
+        let gaps = icons + 2.0;
+        let others = time_width + icons * ICON_SIZE + VOLUME_WIDTH + gaps * BAR_GAP;
+        let timeline_width = (width - 24.0 - others).max(40.0);
         let step = wave_step(ctx.pixels_per_point());
         let columns = ((timeline_width - 12.0) / step).max(1.0) as usize;
         let levels = self.wave_columns(columns, duration).map(<[f32]>::to_vec);
@@ -2707,19 +3100,24 @@ impl App {
                 filled: settings.wave_filled,
             });
         let mute_tip = self.tip("Mute", Action::Mute);
+        let subtitles_tip = self.tip("Subtitles", Action::Subtitles);
         // Seek-bar thumbnails come turned as the file asks; add the user's turn.
         let turns = self.current().map_or(0, |path| self.turns_of(path));
         let Some((_, player)) = &mut self.player else {
             return;
         };
+        let tracks = player.subtitles().tracks();
+        let chosen = player.subtitles().chosen();
+        let mut picked = None;
         let mut action = None;
-        egui::Area::new(Id::unique("bottom"))
+        let shown = egui::Area::new(Id::unique("bottom"))
             .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -12.0))
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);
                 bar_frame(&palette).show(ui, |ui| {
                     ui.set_width(width - 24.0);
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = BAR_GAP;
                         // The row centres each item in its height so far, so
                         // it starts at the seek bar's full height: otherwise
                         // play and the time sit higher than the waveform.
@@ -2741,7 +3139,6 @@ impl App {
                             .monospace()
                             .size(12.0),
                         );
-                        let volume_width = 90.0;
                         let (timeline_action, hover) = timeline(
                             ui,
                             timeline_width,
@@ -2758,6 +3155,16 @@ impl App {
                         if let Some((time, at)) = hover {
                             hover_preview(ctx, player, time, at, turns, &palette);
                         }
+                        if !tracks.is_empty() {
+                            let button =
+                                icon_toggle(ui, Icon::Subtitles, chosen.is_some(), &subtitles_tip);
+                            picked = subtitles_menu(&button, &tracks, chosen);
+                            // Where the screenshot tool clicks to open the menu.
+                            #[cfg(test)]
+                            ui.ctx().data_mut(|data| {
+                                data.insert_temp(Id::unique(SUBTITLES_BUTTON), button.rect);
+                            });
+                        }
                         let volume_icon = if player.muted || player.volume == 0.0 {
                             Icon::Muted
                         } else {
@@ -2767,13 +3174,16 @@ impl App {
                             player.muted = !player.muted;
                         }
                         let muted = player.muted;
-                        let bar_width = volume_width - 10.0;
-                        if volume_bar(ui, bar_width, &mut player.volume, muted, &palette) {
+                        if volume_bar(ui, VOLUME_WIDTH, &mut player.volume, muted, &palette) {
                             player.muted = false;
                         }
                     });
                 });
             });
+        self.bottom_bar_top = Some(shown.response.rect.top());
+        if let Some(index) = picked {
+            self.pick_subtitles(index);
+        }
         match action {
             Some(BarAction::TogglePlay) => self.toggle_play(),
             // Dragging the playhead pauses so each frame under the pointer
@@ -3326,6 +3736,90 @@ impl App {
         }
     }
 
+    /// Asked before saving over a file that has no trash to go to: the
+    /// original, and with it whatever a trim cut off, is gone for good.
+    fn overwrite_dialog(&mut self, ctx: &egui::Context) {
+        let Some(path) = self.confirm_overwrite.clone() else {
+            return;
+        };
+        if self.current() != Some(&path) {
+            self.confirm_overwrite = None;
+            return;
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let name = ellipsize(&name, 40);
+        let trimmed = self.trims.contains_key(&path);
+        let palette = self.theme.palette;
+        // Escape cancels; Enter doesn't confirm, as this can't be undone.
+        let mut cancelled = ctx.input(|input| input.key_pressed(Key::Escape));
+        let mut choice = None;
+        modal("overwrite", ctx, &palette).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(format!("Save over {name}?"));
+            ui.label(if trimmed {
+                "There's no trash here, so the parts trimmed off can't be recovered."
+            } else {
+                "There's no trash here, so the original can't be recovered."
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    cancelled = true;
+                }
+                if ui.button("Save copy").clicked() {
+                    choice = Some(SaveMode::Copy);
+                }
+                if filled_button(ui, "Save over", palette.danger, &palette).clicked() {
+                    choice = Some(SaveMode::Overwrite);
+                }
+            });
+        });
+        if cancelled || choice.is_some() {
+            self.confirm_overwrite = None;
+        }
+        if let Some(mode) = choice {
+            self.start_save(ctx, mode, true);
+        }
+    }
+
+    /// Asked after the trash failed: delete the current file for good?
+    fn delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(reason) = self.confirm_delete.clone() else {
+            return;
+        };
+        let Some(path) = self.current() else {
+            self.confirm_delete = None;
+            return;
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let name = ellipsize(&name, 40);
+        let palette = self.theme.palette;
+        // Escape cancels; Enter doesn't confirm, as deleting can't be undone.
+        let mut cancelled = ctx.input(|input| input.key_pressed(Key::Escape));
+        let mut confirmed = false;
+        modal("delete", ctx, &palette).show(ctx, |ui| {
+            ui.set_width(360.0);
+            ui.heading(format!("Delete {name} permanently?"));
+            ui.label("It can't be moved to the trash here, so it can't be restored.");
+            ui.label(egui::RichText::new(ellipsize(&reason, 160)).color(palette.muted));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    cancelled = true;
+                }
+                if filled_button(ui, "Delete", palette.danger, &palette).clicked() {
+                    confirmed = true;
+                }
+            });
+        });
+        if cancelled {
+            self.confirm_delete = None;
+        } else if confirmed {
+            self.confirm_delete = None;
+            self.delete_current(ctx);
+        }
+    }
+
     fn quit_dialog(&mut self, ctx: &egui::Context) {
         let close_requested = ctx.input(|input| input.viewport().close_requested());
         if close_requested && !self.quitting && self.any_dirty() {
@@ -3416,6 +3910,15 @@ impl eframe::App for App {
             }
         }
 
+        // A video just opened: its tracks are known, so turn on the
+        // subtitles chosen for the one before.
+        if let Some((path, player)) = &self.player
+            && player.info.is_some()
+            && self.subtitles_for.as_ref() != Some(path)
+        {
+            self.subtitles_for = Some(path.clone());
+            self.apply_subtitle_choice();
+        }
         self.media_keys(&ctx);
         if let Some(due) = self.loads_due {
             let now = Instant::now();
@@ -3425,11 +3928,6 @@ impl eframe::App for App {
                 ctx.request_repaint_after(due - now);
             }
         }
-
-        let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0.0, self.theme.palette.bg);
-        self.canvas(ui, rect);
-        self.nav_arrows(ui, rect);
 
         // Auto-hiding chrome: after CHROME_SECS without input the bars fade
         // out and the cursor hides, in every mode; any input brings them back.
@@ -3443,6 +3941,9 @@ impl eframe::App for App {
         }
         let pinned = self.confirm_quit
             || self.confirm_trash.is_some()
+            || self.confirm_delete.is_some()
+            || self.confirm_overwrite.is_some()
+            || egui::Popup::is_any_open(&ctx)
             || self.page.is_some()
             || self.rename.is_some()
             || text_field_focused(&ctx)
@@ -3455,6 +3956,19 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_secs_f64(left));
         }
         let opacity = ctx.animate_bool_with_time(Id::unique("chrome"), visible, 0.15);
+        // Around a video, the background fades to black with the bars, so
+        // only the picture is left (a widescreen film's bars disappear).
+        let playing = self
+            .current()
+            .is_some_and(|path| library::kind(path) == Some(Kind::Video));
+        let lit = ctx.animate_bool_with_time(Id::unique("lit borders"), visible || !playing, 0.6);
+        let background = lerp(Color32::BLACK, self.theme.palette.bg, lit);
+        let rect = ui.max_rect();
+        ui.painter().rect_filled(rect, 0.0, background);
+        self.canvas(ui, rect);
+        self.nav_arrows(ui, rect);
+
+        self.bottom_bar_top = None;
         if opacity > 0.0 {
             let top = self.top_bar(&ctx, opacity);
             self.top_bar_bottom = top;
@@ -3469,6 +3983,8 @@ impl eframe::App for App {
         self.toast(&ctx);
         self.quit_dialog(&ctx);
         self.trash_dialog(&ctx);
+        self.overwrite_dialog(&ctx);
+        self.delete_dialog(&ctx);
         self.page(&ctx);
 
         if let Some(wait) = next {
@@ -3481,16 +3997,19 @@ impl eframe::App for App {
     }
 }
 
-/// Write a copy atomically, or overwrite while keeping the original in the trash.
+/// Write a copy atomically, or overwrite while keeping the original in the
+/// trash; where there is no `trash`, the original is deleted (the user was
+/// asked first).
 fn save_to(
     src: &Path,
     dst: &Path,
     mode: SaveMode,
+    trash: bool,
     write: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Option<String>, String> {
     match mode {
-        SaveMode::Overwrite if dst == src => replace_trashing_original(dst, write),
-        SaveMode::Overwrite => replace_with_new(src, dst, write),
+        SaveMode::Overwrite if dst == src => replace_trashing_original(dst, trash, write),
+        SaveMode::Overwrite => replace_with_new(src, dst, trash, write),
         SaveMode::Copy => library::write_atomic(dst, write).map(|_| None),
     }
 }
@@ -3500,6 +4019,7 @@ fn save_to(
 fn replace_with_new(
     src: &Path,
     dst: &Path,
+    trash: bool,
     write: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Option<String>, String> {
     library::write_atomic(dst, write)?;
@@ -3508,9 +4028,20 @@ fn replace_with_new(
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
+    if !trash {
+        return Ok(Some(match std::fs::remove_file(src) {
+            Ok(()) => format!("Saved. {name} is deleted"),
+            Err(error) => format!("Saved, but couldn't delete {name}: {error}"),
+        }));
+    }
     Ok(Some(match trash::delete(src) {
         Ok(()) => format!("Saved. Original {name} is in the trash"),
-        Err(error) => format!("Saved, but couldn't trash {name}: {error}"),
+        Err(error) => {
+            // The error text is long and technical, so it goes to the log
+            // and the note stays short.
+            eprintln!("ommata: trash {}: {error}", src.display());
+            format!("Saved. {name} couldn't go to the trash, so it's kept")
+        }
     }))
 }
 
@@ -3520,6 +4051,7 @@ fn replace_with_new(
 /// Returns a note for the user saying where the original went.
 fn replace_trashing_original(
     dst: &Path,
+    trash: bool,
     write: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<Option<String>, String> {
     let temp = library::temp_path(dst);
@@ -3549,9 +4081,20 @@ fn replace_trashing_original(
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
+    if !trash {
+        return match std::fs::remove_file(&original) {
+            Ok(()) => Ok(None),
+            Err(error) => Ok(Some(format!(
+                "Saved, but couldn't delete the original {name}: {error}"
+            ))),
+        };
+    }
     Ok(Some(match trash::delete(&original) {
         Ok(()) => format!("Saved. Original is in the trash as {name}"),
-        Err(error) => format!("Saved. Couldn't trash the original ({error}); kept as {name}"),
+        Err(error) => {
+            eprintln!("ommata: trash {}: {error}", original.display());
+            format!("Saved. The original couldn't go to the trash; it's kept as {name}")
+        }
     }))
 }
 
@@ -3717,17 +4260,46 @@ fn timeline(
             }
         }
     };
-    let trim_handles = |width: f32, active_width: f32, height: f32, color: Color32| {
+    // Each handle is a bar just outside the kept part: square on the side
+    // facing it, so the cut point is a straight edge, rounded on the outside,
+    // with a grip line down the middle.
+    let trim_handles = |width: f32, height: f32, color: Color32| {
         let Some(trim) = trim else {
             return;
         };
-        for (x, active) in [
-            (x_of(trim.start), *drag == Some(Handle::Start)),
-            (x_of(trim.end), *drag == Some(Handle::End)),
-        ] {
-            let size = vec2(if active { active_width } else { width }, height);
-            let handle = Rect::from_center_size(pos2(x, rect.center().y), size);
-            painter.rect_filled(handle, CornerRadius::same(2), color);
+        for (x, start) in [(x_of(trim.start), true), (x_of(trim.end), false)] {
+            let (left, right) = if start {
+                (x - width, x)
+            } else {
+                (x, x + width)
+            };
+            let top = rect.center().y - height / 2.0;
+            let handle = Rect::from_x_y_ranges(left..=right, top..=top + height);
+            let round = (width / 2.0).min(6.0) as u8;
+            let corners = if start {
+                CornerRadius {
+                    nw: round,
+                    sw: round,
+                    ne: 0,
+                    se: 0,
+                }
+            } else {
+                CornerRadius {
+                    nw: 0,
+                    sw: 0,
+                    ne: round,
+                    se: round,
+                }
+            };
+            painter.rect_filled(handle, corners, color);
+            let inset = height * 0.28;
+            painter.line_segment(
+                [
+                    pos2(handle.center().x, handle.top() + inset),
+                    pos2(handle.center().x, handle.bottom() - inset),
+                ],
+                Stroke::new(1.5, palette.surface),
+            );
         }
     };
     let playhead_x = x_of(position);
@@ -3783,7 +4355,7 @@ fn timeline(
             }
         }
         shade_clipped();
-        trim_handles(3.0, 4.0, height, palette.fg);
+        trim_handles(7.0, height, palette.fg);
         painter.rect_filled(
             Rect::from_center_size(pos2(playhead_x, rect.center().y), vec2(2.0, height)),
             CornerRadius::same(1),
@@ -3798,7 +4370,7 @@ fn timeline(
         painter.rect_filled(played, CornerRadius::same(2), palette.accent);
     }
     shade_clipped();
-    trim_handles(4.0, 6.0, 18.0, palette.accent);
+    trim_handles(8.0, 22.0, palette.accent);
     painter.circle_filled(
         pos2(playhead_x, track.center().y),
         if response.hovered() { 6.0 } else { 5.0 },
@@ -3836,6 +4408,18 @@ fn turned_image(texture: egui::TextureId, rect: Rect, turns: u8) -> Shape {
         });
     }
     mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    Shape::mesh(mesh)
+}
+
+/// The rows `top..bottom` (fractions of its height) of an unturned frame,
+/// filling `rect`.
+fn cropped_rows(texture: egui::TextureId, rect: Rect, top: f32, bottom: f32) -> Shape {
+    let mut mesh = Mesh::with_texture(texture);
+    mesh.add_rect_with_uv(
+        rect,
+        Rect::from_min_max(pos2(0.0, top), pos2(1.0, bottom)),
+        Color32::WHITE,
+    );
     Shape::mesh(mesh)
 }
 
@@ -4018,10 +4602,64 @@ fn settings_ui(
                         ui.end_row();
                     });
             });
+            ui.add_space(12.0);
+            ui.label(egui::RichText::new("Subtitles").strong());
+            ui.horizontal(|ui| {
+                ui.label("Style");
+                for style in SubtitleStyle::ALL {
+                    hand(ui.selectable_value(&mut settings.subtitle_style, style, style.label()));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Size");
+                ui.add(
+                    egui::Slider::new(&mut settings.subtitle_size, 0.5..=2.0)
+                        .custom_formatter(|size, _| format!("{:.0}%", size * 100.0)),
+                );
+            });
+            ui.label(
+                egui::RichText::new(
+                    "Subtitles move into the black bars when they fit there. Style \
+                     applies to text subtitles; picture subtitles (Blu-ray, DVD) keep their \
+                     own look and only change size.",
+                )
+                .color(palette.muted),
+            );
         }
         SettingsTab::Keybinds => {}
     }
     change
+}
+
+/// The memory key of the subtitles button's place, for the screenshot tool.
+#[cfg(test)]
+const SUBTITLES_BUTTON: &str = "subtitles button";
+
+/// The menu under the player's subtitles button: off or a track; how they
+/// look is in Settings. Returns the track picked (`Some(None)` for off), if
+/// any.
+fn subtitles_menu(
+    button: &egui::Response,
+    tracks: &[subtitle::Track],
+    chosen: Option<usize>,
+) -> Option<Option<usize>> {
+    let mut picked = None;
+    egui::Popup::menu(button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(220.0);
+            ui.label(egui::RichText::new("Subtitles").strong());
+            if hand(ui.selectable_label(chosen.is_none(), "Off")).clicked() {
+                picked = Some(None);
+            }
+            for (index, track) in tracks.iter().enumerate() {
+                let selected = chosen == Some(index);
+                if hand(ui.selectable_label(selected, &track.label)).clicked() {
+                    picked = Some(Some(index));
+                }
+            }
+        });
+    picked
 }
 
 /// The first key of each quick tag, or a dash when it has none.
@@ -4596,6 +5234,19 @@ fn centered_text(ui: &egui::Ui, rect: Rect, text: &str, color: Color32) {
 /// Horizontal padding inside the bars.
 const BAR_MARGIN: f32 = 10.0;
 
+/// Space kept above and below subtitles moved into a letterbox bar.
+const BAR_PADDING: f32 = 6.0;
+
+/// The colour of yellow subtitles.
+const SUBTITLE_YELLOW: Color32 = Color32::from_rgb(255, 228, 64);
+
+/// The side of an icon button.
+const ICON_SIZE: f32 = 28.0;
+/// The width of the player's volume bar.
+const VOLUME_WIDTH: f32 = 80.0;
+/// The gap between items on the player's bar.
+const BAR_GAP: f32 = 6.0;
+
 fn bar_frame(palette: &crate::theme::Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(palette.surface.gamma_multiply(0.94))
@@ -4631,6 +5282,8 @@ pub(crate) enum Icon {
     Help,
     /// A tick: something is already done.
     Check,
+    /// A screen with two lines of text: subtitles.
+    Subtitles,
 }
 
 /// Icons are drawn as vector paths: no icon font to ship, crisp at any scale.
@@ -4651,7 +5304,7 @@ pub(crate) fn icon_button(
     color: Option<Color32>,
     tip: &str,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON_SIZE), Sense::click());
     let visuals = ui.style().interact(&response);
     if selected {
         let fill = ui.visuals().selection.bg_fill;
@@ -4835,6 +5488,18 @@ pub(crate) fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, colo
             }
             painter.circle_stroke(center, 6.0, stroke);
         }
+        Icon::Subtitles => {
+            painter.rect_stroke(
+                Rect::from_center_size(center, vec2(17.0, 13.0)),
+                2.5,
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            for (y, gap) in [(0.5, 1.5), (3.5, -1.5)] {
+                painter.line_segment([at(-5.0, y), at(gap - 1.0, y)], stroke);
+                painter.line_segment([at(gap + 1.0, y), at(5.0, y)], stroke);
+            }
+        }
         Icon::Volume | Icon::Muted => {
             painter.add(Shape::convex_polygon(
                 vec![
@@ -4955,7 +5620,7 @@ mod save_tests {
         let dir = folder("fail");
         let clip = dir.join("files/clip.mp4");
         std::fs::write(&clip, b"original").unwrap();
-        let result = replace_trashing_original(&clip, |temp| {
+        let result = replace_trashing_original(&clip, true, |temp| {
             std::fs::write(temp, b"half").unwrap();
             Err("encoder failed".into())
         });
@@ -4971,7 +5636,7 @@ mod save_tests {
         let clip = dir.join("files/clip.mp4");
         std::fs::write(&clip, b"original").unwrap();
         let copy = library::edit_copy_path(&clip, None);
-        save_to(&clip, &copy, SaveMode::Copy, |temp| {
+        save_to(&clip, &copy, SaveMode::Copy, true, |temp| {
             std::fs::write(temp, b"trimmed").map_err(|error| error.to_string())
         })
         .unwrap();
@@ -4992,7 +5657,7 @@ mod save_tests {
         let other = dir.join("files/clip-original.mp4");
         std::fs::write(&clip, b"original").unwrap();
         std::fs::write(&other, b"someone else's").unwrap();
-        let note = replace_trashing_original(&clip, |temp| {
+        let note = replace_trashing_original(&clip, true, |temp| {
             assert_eq!(std::fs::read(&clip).unwrap(), b"original");
             std::fs::write(temp, b"trimmed").map_err(|error| error.to_string())
         })
@@ -5005,6 +5670,51 @@ mod save_tests {
         let trashed = dir.join("Trash/files/clip-original-2.mp4");
         assert_eq!(std::fs::read(&trashed).unwrap(), b"original");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overwrite_without_a_trash_deletes_the_original() {
+        let dir = folder("overwrite-no-trash");
+        let clip = dir.join("files/clip.mp4");
+        std::fs::write(&clip, b"original").unwrap();
+        let note = replace_trashing_original(&clip, false, |temp| {
+            std::fs::write(temp, b"trimmed").map_err(|error| error.to_string())
+        })
+        .unwrap();
+        assert_eq!(note, None);
+        assert_eq!(std::fs::read(&clip).unwrap(), b"trimmed");
+        assert_eq!(names(&dir.join("files")), ["clip.mp4"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Save a trim over a copy of a clip on a network share, as Ctrl+S does
+    /// there: OMMATA_TEST_SHARE_CLIP=/run/user/1000/gvfs/.../clip.mkv
+    /// cargo test --release trim_over_a_share -- --ignored
+    #[test]
+    #[ignore]
+    fn trim_over_a_share() {
+        ffmpeg_next::init().unwrap();
+        let source = PathBuf::from(std::env::var("OMMATA_TEST_SHARE_CLIP").unwrap());
+        let name = source.file_name().unwrap().to_string_lossy();
+        let clip = source.with_file_name(format!("ommata-test-{name}"));
+        // fs::copy fails on GVFS (it sets permissions the share refuses).
+        let mut reader = std::fs::File::open(&source).unwrap();
+        std::io::copy(&mut reader, &mut std::fs::File::create(&clip).unwrap()).unwrap();
+        assert!(!readahead::has_trash(&clip));
+        let before = std::fs::metadata(&clip).unwrap().len();
+        let progress = Arc::new(Progress::default());
+        let result = save_to(&clip, &clip, SaveMode::Overwrite, false, |temp| {
+            trim::export(&clip, temp, 1.0, 3.0, 0, progress)
+        });
+        let after = std::fs::metadata(&clip).map(|metadata| metadata.len());
+        let siblings: Vec<String> = names(clip.parent().unwrap())
+            .into_iter()
+            .filter(|sibling| sibling.starts_with("ommata-test-"))
+            .collect();
+        let _ = std::fs::remove_file(&clip);
+        assert_eq!(result, Ok(None));
+        assert!(after.unwrap() < before);
+        assert_eq!(siblings, [format!("ommata-test-{name}")]);
     }
 }
 

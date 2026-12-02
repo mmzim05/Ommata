@@ -1,7 +1,7 @@
 //! Video trim. MP4 and MOV are cut frame-exactly in any codec without
 //! re-encoding: packets are copied from the keyframe at or before the in
 //! point, and an edit list hides the frames before it. In other containers
-//! the start is frame-exact for H.264 and HEVC: the frames from the cut to
+//! the start is frame-exact for H.264, HEVC and AV1: the frames from the cut to
 //! the next keyframe are re-encoded at the bitrate the source spent on them,
 //! and everything after is copied packet for packet, so the quality is kept
 //! and the size stays proportional to the length kept. Other codecs there
@@ -107,6 +107,7 @@ impl Progress {
 enum Codec {
     H264,
     Hevc,
+    Av1,
 }
 
 impl Codec {
@@ -114,22 +115,30 @@ impl Codec {
         let codec = match id {
             ff::codec::Id::H264 => Self::H264,
             ff::codec::Id::HEVC => Self::Hevc,
+            ff::codec::Id::AV1 => Self::Av1,
             _ => return None,
         };
-        ff::encoder::find_by_name(codec.encoder()).map(|_| codec)
+        codec.encoder().map(|_| codec)
     }
 
-    fn encoder(self) -> &'static str {
-        match self {
-            Self::H264 => "libx264",
-            Self::Hevc => "libx265",
-        }
+    /// The software encoder that writes this codec, if the build has one.
+    fn encoder(self) -> Option<&'static str> {
+        let names: &[&str] = match self {
+            Self::H264 => &["libx264"],
+            Self::Hevc => &["libx265"],
+            Self::Av1 => &["libsvtav1", "libaom-av1"],
+        };
+        names
+            .iter()
+            .copied()
+            .find(|name| ff::encoder::find_by_name(name).is_some())
     }
 
     fn nal_type(self, nal: &[u8]) -> u8 {
         match self {
             Self::H264 => nal[0] & 0x1f,
             Self::Hevc => (nal[0] >> 1) & 0x3f,
+            Self::Av1 => 0,
         }
     }
 
@@ -137,6 +146,11 @@ impl Codec {
     /// with new parameter sets. HEVC CRA pictures qualify once their leading
     /// pictures are dropped: they are relabelled BLA_N_LP.
     fn restart_point(self, nals: &mut [&mut [u8]]) -> bool {
+        // An AV1 keyframe restarts decoding by itself and carries its own
+        // sequence header; the caller has already checked the key flag.
+        if self == Self::Av1 {
+            return true;
+        }
         const H264_IDR: u8 = 5;
         const HEVC_CRA: u8 = 21;
         const HEVC_BLA_N_LP: u8 = 18;
@@ -247,6 +261,10 @@ fn frame_nals<'a>(nals: impl IntoIterator<Item = &'a [u8]>, framing: Framing) ->
 /// The framing and parameter sets (SPS, PPS, VPS) stored in the stream's
 /// extradata: avcC/hvcC for MP4 and Matroska, Annex B otherwise.
 fn parameter_sets(codec: Codec, extradata: &[u8]) -> (Framing, Vec<Vec<u8>>) {
+    // AV1 packets are bare OBUs and keep the sequence header in band.
+    if codec == Codec::Av1 {
+        return (Framing::AnnexB, Vec::new());
+    }
     let read_u16 = |at: usize| {
         extradata
             .get(at..at + 2)
@@ -302,6 +320,7 @@ fn parameter_sets(codec: Codec, extradata: &[u8]) -> (Framing, Vec<Vec<u8>>) {
             }
             length
         }
+        Codec::Av1 => return (Framing::AnnexB, sets),
     };
     (Framing::Length(length), sets)
 }
@@ -465,8 +484,8 @@ impl Head {
     /// An encoder matching the source frames, with in-band parameter sets and
     /// no B-frames so its timestamps splice onto the copied part.
     fn open_encoder(&self, frame: &ff::frame::Video) -> Result<ff::encoder::Video, ff::Error> {
-        let codec =
-            ff::encoder::find_by_name(self.codec.encoder()).ok_or(ff::Error::EncoderNotFound)?;
+        let name = self.codec.encoder().ok_or(ff::Error::EncoderNotFound)?;
+        let codec = ff::encoder::find_by_name(name).ok_or(ff::Error::EncoderNotFound)?;
         let mut encoder = ff::codec::Context::new_with_codec(codec)
             .encoder()
             .video()?;
@@ -479,7 +498,10 @@ impl Head {
         encoder.set_colorspace(frame.color_space());
         encoder.set_color_range(frame.color_range());
         encoder.set_bit_rate(self.bit_rate);
-        encoder.set_max_bit_rate(self.bit_rate * 3 / 2);
+        // SVT-AV1 takes a bit rate cap only in constant-quality mode.
+        if name != "libsvtav1" {
+            encoder.set_max_bit_rate(self.bit_rate * 3 / 2);
+        }
         encoder.set_max_b_frames(0);
         encoder.set_gop(u32::MAX >> 1);
         // SAFETY: plain field writes on an encoder context that isn't open.
@@ -499,7 +521,13 @@ impl Head {
             "medium"
         };
         let mut options = ff::Dictionary::new();
-        options.set("preset", preset);
+        // An AV1 packet is a temporal unit holding one shown frame, so its
+        // packets come out in display order whatever the prediction structure.
+        match name {
+            "libsvtav1" => options.set("preset", "8"),
+            "libaom-av1" => options.set("cpu-used", "6"),
+            _ => options.set("preset", preset),
+        }
         encoder.open_with(options)
     }
 
@@ -826,9 +854,12 @@ fn export_inner(
      -> Result<(), String> {
         for encoded in head.finish(until).map_err(to_text)? {
             let mut data = encoded.data().unwrap_or(&[]).to_vec();
-            let nals = split_nals(&mut data, Framing::AnnexB);
-            let framed = frame_nals(nals.iter().map(|nal| &**nal), framing);
-            let mut packet = repacket(&framed, &encoded);
+            // AV1 has no NAL units: its OBUs are stored as they are.
+            if codec != Some(Codec::Av1) {
+                let nals = split_nals(&mut data, Framing::AnnexB);
+                data = frame_nals(nals.iter().map(|nal| &**nal), framing);
+            }
+            let mut packet = repacket(&data, &encoded);
             packet.set_dts(encoded.pts().map(|pts| pts - delay));
             write(output, packet, video_index)?;
         }
@@ -845,7 +876,6 @@ fn export_inner(
     let mut video_done = false;
     let mut tail_fill = true;
     let mut max_kept = f64::NEG_INFINITY;
-    let video_seconds = f64::from(video_time_base);
     for (stream, mut packet) in input.packets() {
         if progress.cancel.load(Relaxed) {
             return Err("cancelled".into());
@@ -873,20 +903,21 @@ fn export_inner(
             }
             started = true;
         }
-        let decode_time = packet
-            .dts()
-            .map_or(time, |dts| dts as f64 * video_seconds - start_offset);
+        // The out point is compared in stream ticks, as the head's frames
+        // are: in seconds, a frame exactly at `end` can land a rounding
+        // error past it.
+        let decode_ticks = packet.dts().unwrap_or(pts);
         if head.is_some() {
             let restart = packet.is_key()
                 && time > start
-                && time <= end
+                && pts < end_ticks
                 && codec.is_some_and(|codec| {
                     packet
                         .data_mut()
                         .is_some_and(|data| codec.restart_point(&mut split_nals(data, framing)))
                 });
             if !restart {
-                if decode_time <= end {
+                if decode_ticks < end_ticks {
                     if let Some(head) = head.as_mut() {
                         head.decode(Some(&packet), end_ticks).map_err(to_text)?;
                     }
@@ -922,7 +953,7 @@ fn export_inner(
         // `end` reference a frame displayed after it, which must be kept.
         // Past that point, keep only frames that fill gaps before the
         // furthest frame kept, so the tail plays without skips.
-        if decode_time > end {
+        if decode_ticks >= end_ticks {
             video_done = true;
         }
         if video_done {

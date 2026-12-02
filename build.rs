@@ -1,7 +1,7 @@
 // With the `static` feature, FFmpeg's libavcodec references dav1d, built next to
 // it by scripts/build-ffmpeg.sh. Passed as a trailing link argument so it lands
 // after libavcodec on the linker command line. The system's libva (which
-// loads the GPU vendor's driver at runtime) and x264/x265 are linked
+// loads the GPU vendor's driver at runtime) and x264/x265/SVT-AV1 are linked
 // dynamically; see scripts/build-ffmpeg.sh.
 fn main() {
     println!("cargo:rerun-if-env-changed=FFMPEG_DIR");
@@ -17,7 +17,7 @@ fn main() {
         }
     }
     println!("cargo:rustc-link-lib=dylib=va-drm");
-    for library in ["va", "x264", "x265"] {
+    for library in ["va", "x264", "x265", "SvtAv1Enc"] {
         println!("cargo:rustc-link-lib=dylib={library}");
     }
 }

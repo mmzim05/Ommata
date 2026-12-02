@@ -9,6 +9,47 @@ the new version.
 
 ## [Unreleased]
 
+### Added
+
+- Subtitles: `Alt+S` steps through a video's subtitle tracks (Blu-ray PGS, DVD, SubRip, ASS,
+  WebVTT, mov_text) and SubRip, ASS or WebVTT files named after it, then off. The choice
+  carries to the next video in the same language. On a widescreen film, with its bars
+  around the picture or baked into the frame, a line that fits in the black bar moves there,
+  off the picture. The subtitles button in the player bar picks a track; Settings › Video
+  sets the style of text subtitles (outline, box or yellow) and the size of all subtitles.
+- HDR video (HDR10, HLG, and the HDR10 base of Dolby Vision) is tone-mapped to the screen,
+  in full colour instead of washed out and grey.
+
+### Changed
+
+- Double-clicking a photo or video fits it to the window again instead of going fullscreen.
+
+- Trim handles are bars square on the side facing the kept part and rounded on the outside,
+  with a grip line down the middle. They keep their size while dragged.
+- Around a video, the background fades to black along with the bars.
+- The waveform of a long video is complete several times sooner, and appears at once the
+  next time the video is opened. It shows only once complete, so it never changes shape
+  while loading. A film with a lossless soundtrack is drawn from its quicker lossy track
+  of the same mix. On a network share, a long video gets the rough waveform only, rather
+  than reading the whole file over the connection.
+
+### Fixed
+
+- Trimming an AV1 video in MKV or WebM now starts on the exact frame chosen, not on the
+  keyframe before it: the frames up to the next keyframe are re-encoded with SVT-AV1 and the
+  rest is copied as is. Building from source now needs `svt-av1`.
+- A trim whose end falls exactly on a frame keeps that frame; a rounding error could drop it.
+- Videos on network shares (SMB, SFTP, NFS) can be renamed, trimmed over the original and
+  deleted: Ommata closes the file first, as a share refuses while it is open.
+- A file that can't go to the trash (network shares have none) can be deleted permanently,
+  after asking. Saving over a file there asks first too, saying that the original (or the
+  part trimmed off) can't be recovered.
+- Videos on network shares play smoothly on a slow connection: they are read well ahead, and
+  when the connection can't keep up, playback pauses to buffer (showing how far) instead of
+  stuttering. It buffers at least 6 seconds, longer each time it runs dry again.
+- Subtitles already showing after a seek in a long film appear at once; finding them read
+  the film from the start.
+
 ## [0.5.5] - 2026-11-09
 
 ### Added

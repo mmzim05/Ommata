@@ -2,9 +2,10 @@
 set -euo pipefail
 # Build a minimal static FFmpeg plus dav1d (AV1 decoding) into target/ffmpeg.
 # ommata links both statically, so the final binary needs no FFmpeg at
-# runtime. It does link the system's libva (GPU decoding) and x264/x265
-# (re-encoding the frames before a frame-exact trim cut) dynamically:
-# pacman -S libva x264 x265. x264 and x265 make this FFmpeg build GPL.
+# runtime. It does link the system's libva (GPU decoding) and x264, x265 and
+# SVT-AV1 (re-encoding the frames before a frame-exact trim cut)
+# dynamically: pacman -S libva x264 x265 svt-av1. x264 and x265 make this
+# FFmpeg build GPL.
 #
 # The sources are pinned release tarballs, downloaded and checked here. A
 # package build that has unpacked them already (PKGBUILD sources) passes
@@ -23,7 +24,8 @@ readonly PREFIX="$ROOT/target/ffmpeg"
 readonly DEMUXERS=(mov matroska avi mpegts mpegps flv ogg asf ivf mp3 wav aac
   flac mpegvideo h264 hevc
   aiff ape wv tta tak shorten amr au caf dsf iff w64 voc mpc mpc8 rm ac3 eac3
-  dts truehd mlp gsm qoa oma xwma)
+  dts truehd mlp gsm qoa oma xwma
+  srt ass webvtt)
 readonly MUXERS=(mov mp4 matroska webm avi mpegts ogg flv asf ivf
   mp3 mp2 ipod adts flac wav opus spx aiff wv tta amr au caf w64 voc rm ac3
   eac3 dts truehd mlp gsm oma)
@@ -40,6 +42,7 @@ readonly DECODERS=(
   dsd_msbf_planar dst pcm_s24be pcm_s32be pcm_f32be pcm_f64le pcm_f64be pcm_s8
   pcm_u16le pcm_u16be pcm_s16le_planar pcm_mulaw pcm_alaw adpcm_ms adpcm_ima_wav
   adpcm_ima_qt eightsvx_fib eightsvx_exp ralf
+  pgssub dvdsub dvbsub subrip srt ass ssa mov_text webvtt text
 )
 readonly PARSERS=(h264 hevc vp8 vp9 av1 mpeg4video mpegvideo mjpeg vc1 aac
   aac_latm mpegaudio opus vorbis flac ac3 dca mlp amr gsm tak sipr cook)
@@ -120,8 +123,8 @@ build_ffmpeg() {
     --disable-everything --disable-autodetect --disable-programs \
     --disable-doc --disable-network --disable-avdevice --disable-avfilter \
     --pkg-config-flags=--static --enable-libdav1d \
-    --enable-gpl --enable-libx264 --enable-libx265 \
-    --enable-encoder=libx264,libx265 \
+    --enable-gpl --enable-libx264 --enable-libx265 --enable-libsvtav1 \
+    --enable-encoder=libx264,libx265,libsvtav1 \
     --enable-protocol=file \
     --enable-demuxer="$(join "${DEMUXERS[@]}")" \
     --enable-muxer="$(join "${MUXERS[@]}")" \

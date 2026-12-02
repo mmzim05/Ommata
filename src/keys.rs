@@ -33,6 +33,8 @@ pub enum Action {
     Trim,
     TrimStart,
     TrimEnd,
+    /// Next subtitle track, then off.
+    Subtitles,
     /// Quick tag 1 to 9, as index 0 to 8.
     QuickTag(u8),
     /// Rating 0 (clear) to 5.
@@ -90,6 +92,7 @@ impl Action {
             Trim,
             TrimStart,
             TrimEnd,
+            Subtitles,
         ];
         all.extend((0..9).map(QuickTag));
         all.extend((0..=5).map(Rate));
@@ -139,7 +142,7 @@ impl Action {
         match self {
             Previous | Next | First | Last | Trash | Rename | Open => "Browse",
             PlayPause | Back | Forward | FrameBack | FrameForward | Mute | VolumeUp
-            | VolumeDown | Trim | TrimStart | TrimEnd => "Video",
+            | VolumeDown | Trim | TrimStart | TrimEnd | Subtitles => "Video",
             QuickTag(_) | Rate(_) | Reject | Label(_) | TagBar | CopyTags | PasteTags
             | PasteTagsReplace | Filter => "Tags",
             Crop | RotateRight | RotateLeft | Flip => "Photo",
@@ -170,6 +173,7 @@ impl Action {
             Trim => "Trim",
             TrimStart => "Set trim start",
             TrimEnd => "Set trim end",
+            Subtitles => "Subtitles",
             QuickTag(index) => return format!("Quick tag {} on / off", index + 1),
             Rate(0) => "Clear rating",
             Rate(stars) => return format!("{stars} star{} (again: clear)", plural(stars)),
@@ -223,6 +227,7 @@ impl Action {
             Trim => "trim",
             TrimStart => "trim_start",
             TrimEnd => "trim_end",
+            Subtitles => "subtitles",
             QuickTag(index) => return format!("quick_tag_{}", index + 1),
             Rate(stars) => return format!("rate_{stars}"),
             Reject => "reject",
@@ -284,6 +289,7 @@ impl Action {
             Trim => vec![alt(Key::T)],
             TrimStart => vec![alt(Key::I)],
             TrimEnd => vec![alt(Key::O)],
+            Subtitles => vec![alt(Key::S)],
             QuickTag(index) => vec![alt(DIGITS[usize::from(index) + 1])],
             Rate(0) => vec![ctrl(Key::X)],
             Rate(stars) => vec![ctrl(DIGITS[usize::from(stars)])],
