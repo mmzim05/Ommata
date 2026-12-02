@@ -45,7 +45,8 @@ frame with `Alt+,` and `Alt+.`, and zoom in with the scroll wheel or `Alt+=` lik
 Subtitles: the subtitles button in the player bar (or `Alt+S`) picks a film's own tracks
 (Blu-ray and DVD pictures, SubRip, ASS, WebVTT) or any `.srt`, `.ass` or `.vtt` file named
 after the video. On a widescreen film, a line that fits in the black bars moves there, off
-the picture. Settings › Video sets their style (outline, box, yellow) and size.
+the picture. Settings › Video sets their size, and for text subtitles the font, colour,
+outline and background, with a live preview.
 
 HDR films (HDR10, HLG, Dolby Vision's HDR10 base) are tone-mapped, so they keep their colour
 on an ordinary screen.

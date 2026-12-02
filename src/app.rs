@@ -1,13 +1,14 @@
 //! Window, input, and the save flow. Edits stay in memory per file until the user
 //! saves (overwrite in place) or saves a copy (`name-edit.ext`).
 
+use crate::fonts;
 use crate::gpu::Gpu;
 use crate::keys::{self, Action, Chord, Keymap};
 use crate::library::{self, Kind};
 use crate::media::{self, MediaKeys};
 use crate::picture::{self, Decoded, Edit};
 use crate::readahead;
-use crate::settings::{Settings, SubtitleStyle};
+use crate::settings::Settings;
 use crate::sidecar::{self, Meta};
 use crate::subtitle;
 use crate::tags::{self, Filter};
@@ -17,8 +18,8 @@ use crate::update::{self, Updater};
 use crate::video::{self, Player};
 use crate::waveform::Waveform;
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Key, Mesh, Pos2, Rect, Sense,
-    Shape, Stroke, TextureHandle, TextureOptions, Vec2, pos2, vec2,
+    self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Id, Key, Mesh, Pos2, Rect,
+    Sense, Shape, Stroke, TextureHandle, TextureOptions, Vec2, pos2, vec2,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -336,6 +337,12 @@ pub struct App {
     wave: Option<(PathBuf, Arc<Waveform>)>,
     /// Seek-bar columns, cached by (columns, smoothing, levels decoded so far).
     wave_cache: Option<((usize, u32, usize), Vec<f32>)>,
+    /// When the finished waveform started sweeping in from the left.
+    wave_reveal: Option<Instant>,
+    /// The font egui's subtitle family holds.
+    subtitle_font: SubtitleFont,
+    /// The search in Settings' subtitle font list.
+    font_search: String,
     /// Zero-copy video on the window's Vulkan device, when available.
     gpu: Option<Gpu>,
     updater: Updater,
@@ -464,6 +471,9 @@ impl App {
             resume_after_drag: None,
             wave: None,
             wave_cache: None,
+            wave_reveal: None,
+            subtitle_font: SubtitleFont::default(),
+            font_search: String::new(),
             gpu,
             updater: Updater::new(ctx, check_updates),
             update_card_closed: false,
@@ -836,6 +846,7 @@ impl App {
         if self.wave.as_ref().map(|(path, _)| path) != want.as_ref() {
             self.wave = want.map(|path| (path.clone(), Waveform::spawn(path, ctx.clone())));
             self.wave_cache = None;
+            self.wave_reveal = None;
         }
     }
 
@@ -1324,6 +1335,7 @@ impl App {
         }
         let wave = self.wave.take_if(|(open, _)| open == path);
         self.wave_cache = None;
+        self.wave_reveal = None;
         if let Some((_, wave)) = &wave {
             wave.cancel();
         }
@@ -2198,17 +2210,15 @@ impl App {
         }
         // Text cues: one centred block, styled.
         let size = (film.height() * 0.05 * settings.subtitle_size).max(12.0);
-        let mut job = egui::text::LayoutJob::simple(
-            lines.join("\n"),
-            FontId::proportional(size),
-            match settings.subtitle_style {
-                SubtitleStyle::Yellow => SUBTITLE_YELLOW,
-                SubtitleStyle::Outline | SubtitleStyle::Box => Color32::WHITE,
-            },
+        let family = self.subtitle_font.family(&settings.subtitle_font);
+        let galley = subtitle_galley(
+            painter,
+            &lines.join("\n"),
+            size,
             frame.width() * 0.85,
+            settings,
+            family,
         );
-        job.halign = egui::Align::Center;
-        let galley = painter.layout_job(job);
         let natural = Rect::from_center_size(
             pos2(
                 film.center().x,
@@ -2216,32 +2226,7 @@ impl App {
             ),
             galley.size(),
         );
-        let placed = place(natural);
-        // A centred job lays out around x = 0.
-        let origin = pos2(placed.center().x, placed.top());
-        match settings.subtitle_style {
-            SubtitleStyle::Box => {
-                let pad = size * 0.25;
-                painter.rect_filled(
-                    placed.expand2(vec2(pad * 1.6, pad)),
-                    CornerRadius::same(4),
-                    Color32::from_black_alpha(190),
-                );
-            }
-            SubtitleStyle::Outline | SubtitleStyle::Yellow => {
-                let width = (size * 0.08).clamp(1.5, 3.5);
-                for step in 0..12 {
-                    let angle = step as f32 * std::f32::consts::TAU / 12.0;
-                    let shift = vec2(angle.cos(), angle.sin()) * width;
-                    painter.galley_with_override_text_color(
-                        origin + shift,
-                        galley.clone(),
-                        Color32::BLACK,
-                    );
-                }
-            }
-        }
-        painter.galley(origin, galley, Color32::WHITE);
+        paint_subtitle(painter, place(natural), galley, size, settings);
     }
 
     /// Note what the canvas drew for `path`: the file left before it needs
@@ -3095,6 +3080,17 @@ impl App {
         let step = wave_step(ctx.pixels_per_point());
         let columns = ((timeline_width - 12.0) / step).max(1.0) as usize;
         let levels = self.wave_columns(columns, duration).map(<[f32]>::to_vec);
+        // The finished waveform sweeps in from the left, easing out.
+        let levels = levels.map(|mut levels| {
+            let started = *self.wave_reveal.get_or_insert_with(Instant::now);
+            let progress = (started.elapsed().as_secs_f32() / WAVE_REVEAL_SECS).min(1.0);
+            if progress < 1.0 {
+                let eased = 1.0 - (1.0 - progress).powi(2);
+                levels.truncate((levels.len() as f32 * eased).ceil() as usize);
+                ctx.request_repaint();
+            }
+            levels
+        });
         let settings = self.settings.clone();
         let wave = levels
             .as_deref()
@@ -3430,6 +3426,7 @@ impl App {
                             let height = page_room.max(60.0);
                             // The modal lays out within last frame's size, so without a
                             // minimum the scroll area never grows past its first guess.
+                            let new_settings_font = new_settings.subtitle_font.clone();
                             egui::ScrollArea::vertical()
                                 .max_height(height)
                                 .min_scrolled_height(height)
@@ -3442,6 +3439,10 @@ impl App {
                                         &known,
                                         &mut self.list_input,
                                         is_default,
+                                        SubtitleUi {
+                                            family: self.subtitle_font.family(&new_settings_font),
+                                            search: &mut self.font_search,
+                                        },
                                         &palette,
                                     );
                                 });
@@ -3880,6 +3881,8 @@ impl eframe::App for App {
             gpu.register();
             gpu.collect_garbage();
         }
+        self.subtitle_font
+            .update(&ctx, &self.settings.subtitle_font);
 
         let dropped = ctx.input(|input| {
             input
@@ -4492,6 +4495,7 @@ fn settings_ui(
     folder: &std::collections::BTreeSet<String>,
     list_input: &mut String,
     is_default: bool,
+    subtitles: SubtitleUi<'_>,
     palette: &crate::theme::Palette,
 ) -> Option<SettingsChange> {
     ui.spacing_mut().interact_size.y = 20.0;
@@ -4610,31 +4614,255 @@ fn settings_ui(
             });
             ui.add_space(12.0);
             ui.label(egui::RichText::new("Subtitles").strong());
-            ui.horizontal(|ui| {
-                ui.label("Style");
-                for style in SubtitleStyle::ALL {
-                    hand(ui.selectable_value(&mut settings.subtitle_style, style, style.label()));
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Size");
-                ui.add(
-                    egui::Slider::new(&mut settings.subtitle_size, 0.5..=2.0)
-                        .custom_formatter(|size, _| format!("{:.0}%", size * 100.0)),
-                );
-            });
-            ui.label(
-                egui::RichText::new(
-                    "Subtitles move into the black bars when they fit there. Style \
-                     applies to text subtitles; picture subtitles (Blu-ray, DVD) keep their \
-                     own look and only change size.",
-                )
-                .color(palette.muted),
-            );
+            subtitle_settings(ui, settings, subtitles, palette);
         }
         SettingsTab::Keybinds => {}
     }
     change
+}
+
+/// What Settings' subtitle section needs besides the settings.
+struct SubtitleUi<'a> {
+    /// The font family the chosen subtitle font draws in now.
+    family: FontFamily,
+    /// The search in the font list.
+    search: &'a mut String,
+}
+
+/// The font egui's subtitle family (`fonts::FAMILY`) holds. A font set in
+/// one pass is usable from the next, so drawing keeps to the font it had
+/// until then.
+#[derive(Default)]
+struct SubtitleFont {
+    /// The font the family holds now.
+    active: Option<String>,
+    /// The font set this pass.
+    pending: Option<String>,
+    /// A font that couldn't be loaded, not tried again.
+    failed: Option<String>,
+}
+
+impl SubtitleFont {
+    /// Load `wanted` (a fontconfig family; empty for egui's own) into the
+    /// subtitle family once the font list is in.
+    fn update(&mut self, ctx: &egui::Context, wanted: &str) {
+        if let Some(font) = self.pending.take() {
+            self.active = Some(font);
+        }
+        if wanted.is_empty()
+            || self.active.as_deref() == Some(wanted)
+            || self.failed.as_deref() == Some(wanted)
+        {
+            return;
+        }
+        let Some(installed) = fonts::installed(ctx) else {
+            return;
+        };
+        let loaded = installed
+            .iter()
+            .find(|font| font.family == wanted)
+            .ok_or_else(|| "not installed".to_string())
+            .and_then(|font| fonts::definitions(font).map_err(|error| error.to_string()));
+        match loaded {
+            Ok(definitions) => {
+                ctx.set_fonts(definitions);
+                self.pending = Some(wanted.to_string());
+            }
+            Err(error) => {
+                eprintln!("ommata: subtitle font {wanted}: {error}");
+                self.failed = Some(wanted.to_string());
+            }
+        }
+    }
+
+    /// The family to draw subtitles set in `wanted` with this pass.
+    fn family(&self, wanted: &str) -> FontFamily {
+        if !wanted.is_empty() && self.active.as_deref() == Some(wanted) {
+            FontFamily::Name(fonts::FAMILY.into())
+        } else {
+            FontFamily::Proportional
+        }
+    }
+}
+
+/// `[r, g, b]` as a colour.
+fn rgb([red, green, blue]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(red, green, blue)
+}
+
+/// Text subtitle `text` laid out at `size` px in `family`, centred, wrapping
+/// at `wrap`.
+fn subtitle_galley(
+    painter: &egui::Painter,
+    text: &str,
+    size: f32,
+    wrap: f32,
+    settings: &Settings,
+    family: FontFamily,
+) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_string(),
+        FontId::new(size, family),
+        rgb(settings.subtitle_color),
+        wrap,
+    );
+    job.halign = egui::Align::Center;
+    painter.layout_job(job)
+}
+
+/// Paint a subtitle `galley` of `size` px into `placed`: its box, its
+/// outline, then the text.
+fn paint_subtitle(
+    painter: &egui::Painter,
+    placed: Rect,
+    galley: Arc<egui::Galley>,
+    size: f32,
+    settings: &Settings,
+) {
+    // A centred job lays out around x = 0.
+    let origin = pos2(placed.center().x, placed.top());
+    if settings.subtitle_background > 0.0 {
+        let pad = size * 0.25;
+        painter.rect_filled(
+            placed.expand2(vec2(pad * 1.6, pad)),
+            CornerRadius::same(4),
+            Color32::from_black_alpha((settings.subtitle_background * 255.0).round() as u8),
+        );
+    }
+    if settings.subtitle_outline > 0.0 {
+        let width = (size * 0.08).clamp(1.5, 3.5) * settings.subtitle_outline;
+        let outline = rgb(settings.subtitle_outline_color);
+        for step in 0..12 {
+            let angle = step as f32 * std::f32::consts::TAU / 12.0;
+            let shift = vec2(angle.cos(), angle.sin()) * width;
+            painter.galley_with_override_text_color(origin + shift, galley.clone(), outline);
+        }
+    }
+    painter.galley(origin, galley, Color32::WHITE);
+}
+
+/// Settings' subtitle section: font, size, colours, outline and box, with
+/// a preview of a line drawn the way the player draws it.
+fn subtitle_settings(
+    ui: &mut egui::Ui,
+    settings: &mut Settings,
+    subtitles: SubtitleUi<'_>,
+    palette: &crate::theme::Palette,
+) {
+    egui::Grid::new("subtitle-settings")
+        .num_columns(2)
+        .spacing([10.0, 6.0])
+        .show(ui, |ui| {
+            ui.label("Font");
+            font_picker(ui, &mut settings.subtitle_font, subtitles.search);
+            ui.end_row();
+            ui.label("Size");
+            ui.add(
+                egui::Slider::new(&mut settings.subtitle_size, 0.5..=2.0)
+                    .custom_formatter(|size, _| format!("{:.0}%", size * 100.0)),
+            );
+            ui.end_row();
+            ui.label("Colour");
+            let mut color = rgb(settings.subtitle_color);
+            if ui.color_edit_button_srgba(&mut color).changed() {
+                settings.subtitle_color = [color.r(), color.g(), color.b()];
+            }
+            ui.end_row();
+            ui.label("Outline");
+            ui.horizontal(|ui| {
+                let mut color = rgb(settings.subtitle_outline_color);
+                if ui.color_edit_button_srgba(&mut color).changed() {
+                    settings.subtitle_outline_color = [color.r(), color.g(), color.b()];
+                }
+                ui.add(
+                    egui::Slider::new(&mut settings.subtitle_outline, 0.0..=3.0)
+                        .custom_formatter(|width, _| format!("{:.0}%", width * 100.0)),
+                );
+            });
+            ui.end_row();
+            ui.label("Background");
+            ui.add(
+                egui::Slider::new(&mut settings.subtitle_background, 0.0..=1.0)
+                    .custom_formatter(|opacity, _| format!("{:.0}%", opacity * 100.0)),
+            );
+            ui.end_row();
+        });
+    // The preview: a line on a stand-in for a film frame, at the size it
+    // would have on a picture shown 540 px tall.
+    let width = ui.available_width().min(460.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 140.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let mut sky = Mesh::default();
+    let (top, bottom) = (
+        Color32::from_rgb(92, 128, 170),
+        Color32::from_rgb(214, 186, 150),
+    );
+    sky.colored_vertex(rect.left_top(), top);
+    sky.colored_vertex(rect.right_top(), top);
+    sky.colored_vertex(rect.right_bottom(), bottom);
+    sky.colored_vertex(rect.left_bottom(), bottom);
+    sky.add_triangle(0, 1, 2);
+    sky.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(sky));
+    let size = (540.0 * 0.05 * settings.subtitle_size).max(12.0);
+    let galley = subtitle_galley(
+        &painter,
+        "The quick brown fox jumps\nover the lazy dog",
+        size,
+        width * 0.85,
+        settings,
+        subtitles.family,
+    );
+    let placed = Rect::from_center_size(rect.center(), galley.size());
+    paint_subtitle(&painter, placed, galley, size, settings);
+    ui.label(
+        egui::RichText::new(
+            "Subtitles move into the black bars when they fit there. Font, colour, outline \
+             and background apply to text subtitles (SubRip, ASS, WebVTT); picture \
+             subtitles (Blu-ray, DVD) keep their own look and only change size.",
+        )
+        .color(palette.muted),
+    );
+}
+
+/// A button showing the subtitle font that opens a searchable list of the
+/// installed fonts. The preview below shows the font picked.
+fn font_picker(ui: &mut egui::Ui, font: &mut String, search: &mut String) {
+    let label = if font.is_empty() {
+        "Ommata's font"
+    } else {
+        font.as_str()
+    };
+    let button = hand(ui.button(label));
+    egui::Popup::menu(&button)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(260.0);
+            ui.add(egui::TextEdit::singleline(search).hint_text("Search fonts"));
+            let Some(installed) = fonts::installed(ui.ctx()) else {
+                ui.label("Listing fonts…");
+                return;
+            };
+            let query = search.to_lowercase();
+            egui::ScrollArea::vertical()
+                .max_height(280.0)
+                .show(ui, |ui| {
+                    if query.is_empty()
+                        && hand(ui.selectable_label(font.is_empty(), "Ommata's font")).clicked()
+                    {
+                        font.clear();
+                    }
+                    for candidate in installed
+                        .iter()
+                        .filter(|candidate| candidate.family.to_lowercase().contains(&query))
+                    {
+                        let selected = *font == candidate.family;
+                        if hand(ui.selectable_label(selected, &candidate.family)).clicked() {
+                            *font = candidate.family.clone();
+                        }
+                    }
+                });
+        });
 }
 
 /// The memory key of the subtitles button's place, for the screenshot tool.
@@ -5243,8 +5471,8 @@ const BAR_MARGIN: f32 = 10.0;
 /// Space kept above and below subtitles moved into a letterbox bar.
 const BAR_PADDING: f32 = 6.0;
 
-/// The colour of yellow subtitles.
-const SUBTITLE_YELLOW: Color32 = Color32::from_rgb(255, 228, 64);
+/// How long a finished waveform takes to sweep across the seek bar.
+const WAVE_REVEAL_SECS: f32 = 1.2;
 
 /// The side of an icon button.
 const ICON_SIZE: f32 = 28.0;

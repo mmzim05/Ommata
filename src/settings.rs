@@ -25,45 +25,37 @@ pub struct Settings {
     pub wave_max: f32,
     /// 0 = raw levels, 1 = heavily smoothed.
     pub wave_smooth: f32,
-    /// How subtitles are drawn.
-    pub subtitle_style: SubtitleStyle,
     /// Subtitle size, 1 = normal.
     pub subtitle_size: f32,
+    /// Font family of text subtitles, as fontconfig names it; empty for
+    /// Ommata's own font.
+    pub subtitle_font: String,
+    /// Colour of text subtitles.
+    pub subtitle_color: [u8; 3],
+    /// Colour of the outline around text subtitles.
+    pub subtitle_outline_color: [u8; 3],
+    /// Outline width, 1 = normal, 0 = none.
+    pub subtitle_outline: f32,
+    /// Opacity of the dark box behind text subtitles, 0 = none.
+    pub subtitle_background: f32,
 }
 
-/// How text subtitles are drawn.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum SubtitleStyle {
-    /// White with a black outline.
-    Outline,
-    /// White on a dark box.
-    Box,
-    /// Yellow with a black outline.
-    Yellow,
+/// Yellow subtitles, as the old Yellow style drew them.
+const YELLOW: [u8; 3] = [255, 228, 64];
+
+/// A colour as `#rrggbb`.
+fn hex(color: [u8; 3]) -> String {
+    format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2])
 }
 
-impl SubtitleStyle {
-    pub const ALL: [Self; 3] = [Self::Outline, Self::Box, Self::Yellow];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Outline => "Outline",
-            Self::Box => "Box",
-            Self::Yellow => "Yellow",
-        }
+/// A `#rrggbb` colour.
+fn parse_hex(text: &str) -> Option<[u8; 3]> {
+    let digits = text.strip_prefix('#')?;
+    if digits.len() != 6 {
+        return None;
     }
-
-    fn id(self) -> &'static str {
-        match self {
-            Self::Outline => "outline",
-            Self::Box => "box",
-            Self::Yellow => "yellow",
-        }
-    }
-
-    fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|style| style.id() == id)
-    }
+    let channel = |at: usize| u8::from_str_radix(digits.get(at..at + 2)?, 16).ok();
+    Some([channel(0)?, channel(2)?, channel(4)?])
 }
 
 impl Default for Settings {
@@ -77,8 +69,12 @@ impl Default for Settings {
             wave_min: 3.0,
             wave_max: 22.0,
             wave_smooth: 0.3,
-            subtitle_style: SubtitleStyle::Outline,
             subtitle_size: 1.0,
+            subtitle_font: String::new(),
+            subtitle_color: [255, 255, 255],
+            subtitle_outline_color: [0, 0, 0],
+            subtitle_outline: 1.0,
+            subtitle_background: 0.0,
         }
     }
 }
@@ -145,13 +141,32 @@ impl Settings {
                 "wave_smooth" => {
                     settings.wave_smooth = value.parse().unwrap_or(settings.wave_smooth);
                 }
-                "subtitle_style" => {
-                    if let Some(style) = SubtitleStyle::from_id(value) {
-                        settings.subtitle_style = style;
+                // The fixed styles of 0.5.5 and before.
+                "subtitle_style" => match value {
+                    "box" => {
+                        settings.subtitle_outline = 0.0;
+                        settings.subtitle_background = 0.75;
                     }
-                }
+                    "yellow" => settings.subtitle_color = YELLOW,
+                    _ => {}
+                },
                 "subtitle_size" => {
                     settings.subtitle_size = value.parse().unwrap_or(settings.subtitle_size);
+                }
+                "subtitle_font" => settings.subtitle_font = value.to_string(),
+                "subtitle_color" => {
+                    settings.subtitle_color = parse_hex(value).unwrap_or(settings.subtitle_color);
+                }
+                "subtitle_outline_color" => {
+                    settings.subtitle_outline_color =
+                        parse_hex(value).unwrap_or(settings.subtitle_outline_color);
+                }
+                "subtitle_outline" => {
+                    settings.subtitle_outline = value.parse().unwrap_or(settings.subtitle_outline);
+                }
+                "subtitle_background" => {
+                    settings.subtitle_background =
+                        value.parse().unwrap_or(settings.subtitle_background);
                 }
                 _ => {}
             }
@@ -165,6 +180,8 @@ impl Settings {
         self.wave_min = self.wave_min.clamp(1.0, self.wave_max);
         self.wave_smooth = self.wave_smooth.clamp(0.0, 1.0);
         self.subtitle_size = self.subtitle_size.clamp(0.5, 2.0);
+        self.subtitle_outline = self.subtitle_outline.clamp(0.0, 3.0);
+        self.subtitle_background = self.subtitle_background.clamp(0.0, 1.0);
         self
     }
 
@@ -188,15 +205,21 @@ impl Settings {
         quick
             + &format!(
                 "check_updates = {}\nwaveform = {}\nwave_style = {}\nwave_min = {}\n\
-                 wave_max = {}\nwave_smooth = {}\nsubtitle_style = {}\nsubtitle_size = {}\n",
+                 wave_max = {}\nwave_smooth = {}\nsubtitle_size = {}\nsubtitle_font = {}\n\
+                 subtitle_color = {}\nsubtitle_outline_color = {}\nsubtitle_outline = {}\n\
+                 subtitle_background = {}\n",
                 self.check_updates,
                 self.waveform,
                 if self.wave_filled { "filled" } else { "bars" },
                 self.wave_min,
                 self.wave_max,
                 self.wave_smooth,
-                self.subtitle_style.id(),
-                self.subtitle_size
+                self.subtitle_size,
+                self.subtitle_font.trim(),
+                hex(self.subtitle_color),
+                hex(self.subtitle_outline_color),
+                self.subtitle_outline,
+                self.subtitle_background
             )
             + &self.keys.to_settings()
     }
@@ -213,10 +236,23 @@ mod tests {
         settings.quick_tags[4] = "Shot/Motion".into();
         settings.check_updates = false;
         settings.wave_filled = true;
-        settings.subtitle_style = SubtitleStyle::Box;
         settings.subtitle_size = 1.4;
+        settings.subtitle_font = "Noto Sans".into();
+        settings.subtitle_color = [255, 228, 64];
+        settings.subtitle_outline_color = [10, 20, 30];
+        settings.subtitle_outline = 1.5;
+        settings.subtitle_background = 0.5;
         settings.keys.set(crate::keys::Action::Mute, Vec::new());
         assert_eq!(Settings::parse(&settings.to_text()), settings);
+    }
+
+    #[test]
+    fn old_subtitle_styles_carry_over() {
+        let boxed = Settings::parse("subtitle_style = box\n");
+        assert_eq!(boxed.subtitle_outline, 0.0);
+        assert_eq!(boxed.subtitle_background, 0.75);
+        let yellow = Settings::parse("subtitle_style = yellow\n");
+        assert_eq!(yellow.subtitle_color, YELLOW);
     }
 
     #[test]

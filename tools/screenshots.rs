@@ -160,6 +160,14 @@ fn page_screenshots() {
         app.open_path(&ctx, Path::new(&file));
         app.tag_bar = true;
     }
+    // OMMATA_SHOT_FONT: a fontconfig family for the subtitle preview, once
+    // the installed fonts are listed.
+    if let Ok(font) = std::env::var("OMMATA_SHOT_FONT") {
+        app.settings.subtitle_font = font;
+        while crate::fonts::installed(&ctx).is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
     for size in [[1261, 1390], [1280, 720]] {
         for tab in [SettingsTab::General, SettingsTab::Tags, SettingsTab::Video] {
             app.page = Some(Page::Settings(tab));
@@ -221,12 +229,9 @@ fn subtitle_screenshots() {
     let ctx = egui::Context::default();
     let creation = eframe::CreationContext::_new_kittest(ctx.clone());
     let mut app = App::new(&creation, Loader::new(), None);
-    // OMMATA_SHOT_STYLE: outline, box or yellow.
-    if let Ok(style) = std::env::var("OMMATA_SHOT_STYLE") {
-        app.settings.subtitle_style = SubtitleStyle::ALL
-            .into_iter()
-            .find(|candidate| candidate.label().eq_ignore_ascii_case(&style))
-            .unwrap();
+    // OMMATA_SHOT_FONT: a fontconfig family for text subtitles.
+    if let Ok(font) = std::env::var("OMMATA_SHOT_FONT") {
+        app.settings.subtitle_font = font;
     }
     app.open_path(&ctx, &file);
     let size = [1600, 900];

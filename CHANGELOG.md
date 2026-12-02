@@ -15,8 +15,9 @@ the new version.
   WebVTT, mov_text) and SubRip, ASS or WebVTT files named after it, then off. The choice
   carries to the next video in the same language. On a widescreen film, with its bars
   around the picture or baked into the frame, a line that fits in the black bar moves there,
-  off the picture. The subtitles button in the player bar picks a track; Settings › Video
-  sets the style of text subtitles (outline, box or yellow) and the size of all subtitles.
+  off the picture. The subtitles button in the player bar picks a track. Settings › Video
+  sets the size of all subtitles and, for text subtitles, any installed font, the colour,
+  the outline's colour and width and a dark box behind them, with a live preview.
 - HDR video (HDR10, HLG, and the HDR10 base of Dolby Vision) is tone-mapped to the screen,
   in full colour instead of washed out and grey.
 
@@ -30,8 +31,8 @@ the new version.
   with a grip line down the middle. They keep their size while dragged.
 - Around a video, the background fades to black along with the bars.
 - The waveform of a long video is complete several times sooner, and appears at once the
-  next time the video is opened. It shows only once complete, so it never changes shape
-  while loading. A film with a lossless soundtrack is drawn from its quicker lossy track
+  next time the video is opened. It shows only once complete, sweeping in from the left,
+  so it never changes shape while loading. A film with a lossless soundtrack is drawn from its quicker lossy track
   of the same mix. On a network share, a long video gets the rough waveform only, rather
   than reading the whole file over the connection.
 

@@ -1,5 +1,6 @@
 mod app;
 mod desktop;
+mod fonts;
 mod gpu;
 mod grain;
 mod heif;
