@@ -1,20 +1,16 @@
 //! Zero-copy video frames: VA-API decodes into GPU surfaces, each surface is
-//! exported as DMA-BUF planes, imported into OpenGL through EGL, and converted
-//! from YUV to RGB by a shader straight into GPU textures. Pixels never pass
-//! through the CPU.
+//! exported as DMA-BUF planes, imported into Vulkan, and converted from YUV
+//! to RGB by a shader straight into GPU textures. Pixels never pass through
+//! the CPU.
 
 use crate::grain::{self, Grain};
-use crate::lock;
 use eframe::egui::TextureId;
-use eframe::egui_glow::ShaderVersion;
-use eframe::glow::{self, HasContext};
+use eframe::egui::mutex::RwLock;
+use eframe::egui_wgpu;
 use ffmpeg_next as ff;
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::c_void;
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::sync::{Arc, Mutex};
-
-/// GL textures released off the UI thread, deleted on its next frame.
-pub type Garbage = Arc<Mutex<Vec<glow::Texture>>>;
+use std::sync::Arc;
 
 /// Handle of the VA-API display a surface belongs to.
 #[derive(Clone, Copy)]
@@ -286,95 +282,45 @@ fn surface_id(frame: &ff::frame::Video) -> u32 {
     unsafe { (*frame.as_ptr()).data[3] as usize as u32 }
 }
 
-type CreateImage =
-    unsafe extern "C" fn(*mut c_void, *mut c_void, u32, *mut c_void, *const i32) -> *mut c_void;
-type DestroyImage = unsafe extern "C" fn(*mut c_void, *mut c_void) -> u32;
-type ImageTargetTexture = unsafe extern "C" fn(u32, *mut c_void);
+/// DRM formats of the planes VA-API exports, and the texture formats they
+/// are imported as.
+const DRM_FORMAT_R8: u32 = 0x2020_3852;
+const DRM_FORMAT_GR88: u32 = 0x3838_5247;
+const DRM_FORMAT_RG88: u32 = 0x3838_4752;
+const DRM_FORMAT_GR1616: u32 = 0x3233_5247;
+const DRM_FORMAT_RG1616: u32 = 0x3233_4752;
+const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 
-/// EGL entry points for importing DMA-BUFs, loaded at runtime.
-struct Egl {
-    _library: libloading::Library,
-    display: *mut c_void,
-    create_image: CreateImage,
-    destroy_image: DestroyImage,
-    image_target_texture: ImageTargetTexture,
-}
-
-const EGL_EXTENSIONS: i32 = 0x3055;
-const EGL_NONE: i32 = 0x3038;
-const EGL_WIDTH: i32 = 0x3057;
-const EGL_HEIGHT: i32 = 0x3056;
-const EGL_LINUX_DMA_BUF_EXT: u32 = 0x3270;
-const EGL_LINUX_DRM_FOURCC_EXT: i32 = 0x3271;
-const EGL_DMA_BUF_PLANE0_FD_EXT: i32 = 0x3272;
-const EGL_DMA_BUF_PLANE0_OFFSET_EXT: i32 = 0x3273;
-const EGL_DMA_BUF_PLANE0_PITCH_EXT: i32 = 0x3274;
-const EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT: i32 = 0x3443;
-const EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT: i32 = 0x3444;
-
-impl Egl {
-    /// EGL of the current GL context, if it is EGL and can import DMA-BUFs.
-    fn load() -> Result<Self, String> {
-        type GetProcAddress = unsafe extern "C" fn(*const c_char) -> *mut c_void;
-        type GetCurrentDisplay = unsafe extern "C" fn() -> *mut c_void;
-        type QueryString = unsafe extern "C" fn(*mut c_void, i32) -> *const c_char;
-        // SAFETY: libEGL is a system library with a stable C ABI; the symbol
-        // types match the EGL 1.4 specification.
-        unsafe {
-            let library = libloading::Library::new("libEGL.so.1")
-                .map_err(|error| format!("load libEGL: {error}"))?;
-            let get_proc: libloading::Symbol<GetProcAddress> = library
-                .get(b"eglGetProcAddress\0")
-                .map_err(|error| error.to_string())?;
-            let current: libloading::Symbol<GetCurrentDisplay> = library
-                .get(b"eglGetCurrentDisplay\0")
-                .map_err(|error| error.to_string())?;
-            let query: libloading::Symbol<QueryString> = library
-                .get(b"eglQueryString\0")
-                .map_err(|error| error.to_string())?;
-            let display = current();
-            if display.is_null() {
-                return Err("the GL context is not EGL".into());
-            }
-            let extensions = query(display, EGL_EXTENSIONS);
-            if extensions.is_null() {
-                return Err("no EGL extensions".into());
-            }
-            let extensions = CStr::from_ptr(extensions).to_string_lossy();
-            for needed in ["EGL_EXT_image_dma_buf_import", "EGL_KHR_image_base"] {
-                if !extensions.split(' ').any(|name| name == needed) {
-                    return Err(format!("EGL lacks {needed}"));
-                }
-            }
-            let lookup = |name: &[u8]| {
-                let address = get_proc(name.as_ptr().cast());
-                (!address.is_null()).then_some(address)
-            };
-            let missing = || "EGL image functions missing".to_string();
-            let create_image = lookup(b"eglCreateImageKHR\0").ok_or_else(missing)?;
-            let destroy_image = lookup(b"eglDestroyImageKHR\0").ok_or_else(missing)?;
-            let image_target = lookup(b"glEGLImageTargetTexture2DOES\0").ok_or_else(missing)?;
-            Ok(Self {
-                display,
-                create_image: std::mem::transmute::<*mut c_void, CreateImage>(create_image),
-                destroy_image: std::mem::transmute::<*mut c_void, DestroyImage>(destroy_image),
-                image_target_texture: std::mem::transmute::<*mut c_void, ImageTargetTexture>(
-                    image_target,
-                ),
-                _library: library,
-            })
-        }
+fn plane_format(drm_format: u32) -> Option<wgpu::TextureFormat> {
+    match drm_format {
+        DRM_FORMAT_R8 => Some(wgpu::TextureFormat::R8Unorm),
+        DRM_FORMAT_R16 => Some(wgpu::TextureFormat::R16Unorm),
+        // NVIDIA's driver names its chroma planes RG, but stores Cb first
+        // like the GR planes of others.
+        DRM_FORMAT_GR88 | DRM_FORMAT_RG88 => Some(wgpu::TextureFormat::Rg8Unorm),
+        DRM_FORMAT_GR1616 | DRM_FORMAT_RG1616 => Some(wgpu::TextureFormat::Rg16Unorm),
+        _ => None,
     }
 }
 
+/// The format of the screen texture and the converted frames.
+const FRAME_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+/// One triangle covering the target, with `uv` running 0..1 over it from
+/// the top-left; the target's first row is the frame's first row.
 const VERTEX_SHADER: &str = r#"
-uniform vec2 u_crop;
-out vec2 v_uv;
-void main() {
-    // One triangle covering the target; corners at 0 and 2.
-    vec2 corner = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-    v_uv = corner * u_crop;
-    gl_Position = vec4(corner * 2.0 - 1.0, 0.0, 1.0);
+struct Corner {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> Corner {
+    let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    var out: Corner;
+    out.uv = corner;
+    out.position = vec4<f32>(corner.x * 2.0 - 1.0, 1.0 - corner.y * 2.0, 0.0, 1.0);
+    return out;
 }
 "#;
 
@@ -384,72 +330,102 @@ void main() {
 /// encode with the BT.1886 gamma SDR video uses. Scaling by the brightest
 /// channel keeps each colour's hue and saturation. SDR passes through.
 const TONE_MAP: &str = r#"
-uniform int u_transfer;
-uniform float u_peak;
-const float SDR_WHITE = 203.0;
-const float KNEE = 0.6;
-vec3 pq_to_light(vec3 signal) {
-    vec3 power = pow(clamp(signal, 0.0, 1.0), vec3(1.0 / 78.84375));
-    vec3 light = pow(
-        max(power - 0.8359375, 0.0) / (18.8515625 - 18.6875 * power),
-        vec3(1.0 / 0.1593017578125)
+const SDR_WHITE: f32 = 203.0;
+const KNEE: f32 = 0.6;
+
+fn pq_to_light(signal: vec3<f32>) -> vec3<f32> {
+    let power = pow(clamp(signal, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 78.84375));
+    let light = pow(
+        max(power - 0.8359375, vec3<f32>(0.0)) / (18.8515625 - 18.6875 * power),
+        vec3<f32>(1.0 / 0.1593017578125)
     );
     return light * 10000.0 / SDR_WHITE;
 }
-vec3 hlg_to_light(vec3 signal) {
-    vec3 scene;
-    for (int i = 0; i < 3; i++) {
-        float value = clamp(signal[i], 0.0, 1.0);
-        scene[i] = value <= 0.5
-            ? value * value / 3.0
-            : (exp((value - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;
+
+fn hlg_channel(signal: f32) -> f32 {
+    let value = clamp(signal, 0.0, 1.0);
+    if value <= 0.5 {
+        return value * value / 3.0;
     }
+    return (exp((value - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;
+}
+
+fn hlg_to_light(signal: vec3<f32>) -> vec3<f32> {
+    let scene = vec3<f32>(hlg_channel(signal.r), hlg_channel(signal.g), hlg_channel(signal.b));
     // The reference display's system gamma at 1000 nits.
-    float luma = dot(scene, vec3(0.2627, 0.6780, 0.0593));
+    let luma = dot(scene, vec3<f32>(0.2627, 0.6780, 0.0593));
     return scene * pow(max(luma, 1e-6), 0.2) * 1000.0 / SDR_WHITE;
 }
-vec3 bt2020_to_bt709(vec3 light) {
-    return vec3(
-        dot(light, vec3(1.6605, -0.5876, -0.0728)),
-        dot(light, vec3(-0.1246, 1.1329, -0.0083)),
-        dot(light, vec3(-0.0182, -0.1006, 1.1187))
+
+fn bt2020_to_bt709(light: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(
+        dot(light, vec3<f32>(1.6605, -0.5876, -0.0728)),
+        dot(light, vec3<f32>(-0.1246, 1.1329, -0.0083)),
+        dot(light, vec3<f32>(-0.0182, -0.1006, 1.1187))
     );
 }
-float shoulder(float light, float peak) {
-    if (light <= KNEE || peak <= 1.0) {
+
+fn shoulder(light: f32, peak: f32) -> f32 {
+    if light <= KNEE || peak <= 1.0 {
         return min(light, 1.0);
     }
-    float over = (light - KNEE) / (1.0 - KNEE);
-    float top = (peak - KNEE) / (1.0 - KNEE);
+    let over = (light - KNEE) / (1.0 - KNEE);
+    let top = (peak - KNEE) / (1.0 - KNEE);
     return KNEE + (1.0 - KNEE) * min(over * (1.0 + over / (top * top)) / (1.0 + over), 1.0);
 }
-vec3 to_sdr(vec3 signal) {
-    if (u_transfer == 0) {
+
+fn to_sdr(signal: vec3<f32>, transfer: i32, peak: f32) -> vec3<f32> {
+    if transfer == 0 {
         return signal;
     }
-    vec3 light = u_transfer == 1 ? pq_to_light(signal) : hlg_to_light(signal);
-    light = max(bt2020_to_bt709(light), 0.0);
-    float brightest = max(max(light.r, light.g), light.b);
-    if (brightest > 0.0) {
-        light *= shoulder(brightest, u_peak / SDR_WHITE) / brightest;
+    var light: vec3<f32>;
+    if transfer == 1 {
+        light = pq_to_light(signal);
+    } else {
+        light = hlg_to_light(signal);
     }
-    return pow(light, vec3(1.0 / 2.4));
+    light = max(bt2020_to_bt709(light), vec3<f32>(0.0));
+    let brightest = max(max(light.r, light.g), light.b);
+    if brightest > 0.0 {
+        light *= shoulder(brightest, peak / SDR_WHITE) / brightest;
+    }
+    return pow(light, vec3<f32>(1.0 / 2.4));
 }
 "#;
 
-const FRAGMENT_SHADER: &str = r#"
-#ifdef GL_ES
-precision highp float;
-#endif
-uniform sampler2D u_luma;
-uniform sampler2D u_chroma;
-uniform mat3 u_matrix;
-uniform vec3 u_offset;
-in vec2 v_uv;
-out vec4 f_color;
-void main() {
-    vec3 yuv = vec3(texture(u_luma, v_uv).r, texture(u_chroma, v_uv).rg);
-    f_color = vec4(to_sdr(u_matrix * (yuv - u_offset)), 1.0);
+/// YUV to RGB, filtered from the two planes. `crop` is the part of the
+/// (padded) planes the picture covers.
+const CONVERT_SHADER: &str = r#"
+struct Convert {
+    matrix: mat3x3<f32>,
+    offset: vec3<f32>,
+    transfer: i32,
+    crop: vec2<f32>,
+    peak: f32,
+}
+
+@group(0) @binding(0) var<uniform> params: Convert;
+@group(0) @binding(1) var luma: texture_2d<f32>;
+@group(0) @binding(2) var chroma: texture_2d<f32>;
+@group(0) @binding(3) var video_sampler: sampler;
+
+@fragment
+fn fs_main(in: Corner) -> @location(0) vec4<f32> {
+    let uv = in.uv * params.crop;
+    let yuv = vec3<f32>(textureSample(luma, video_sampler, uv).r, textureSample(chroma, video_sampler, uv).rg);
+    let rgb = to_sdr(params.matrix * (yuv - params.offset), params.transfer, params.peak);
+    return vec4<f32>(rgb, 1.0);
+}
+"#;
+
+/// A finished frame scaled into another size.
+const SCALE_SHADER: &str = r#"
+@group(0) @binding(0) var source: texture_2d<f32>;
+@group(0) @binding(1) var video_sampler: sampler;
+
+@fragment
+fn fs_main(in: Corner) -> @location(0) vec4<f32> {
+    return textureSample(source, video_sampler, in.uv);
 }
 "#;
 
@@ -457,476 +433,677 @@ void main() {
 /// values are integers at the stream's bit depth, as the specification
 /// computes them.
 const GRAIN_COMMON: &str = r#"
-#ifdef GL_ES
-precision highp float;
-precision highp int;
-precision highp sampler2D;
-precision highp usampler2D;
-#endif
-uniform sampler2D u_luma;
-uniform sampler2D u_chroma;
-uniform sampler2D u_grain;
-uniform sampler2D u_offsets;
-uniform sampler2D u_scaling;
-uniform int u_scaling_rows;
-uniform int u_overlap;
-uniform int u_grain_min;
-uniform int u_grain_max;
-uniform int u_scaling_shift;
-uniform float u_unorm;
-uniform int u_shift;
-uniform ivec2 u_size;
-uniform int u_depth;
-uniform int u_min;
-
-// Division by 2^n rounding down, also for negative values.
-int shr(int value, int n) {
-    return value >= 0 ? value >> n : -((-value - 1) >> n) - 1;
+struct Grain {
+    matrix: mat3x3<f32>,
+    offset: vec3<f32>,
+    transfer: i32,
+    size: vec2<i32>,
+    apply: vec2<i32>,
+    mult: vec2<i32>,
+    mult_luma: vec2<i32>,
+    uv_offset: vec2<i32>,
+    scaling_rows: i32,
+    overlap: i32,
+    grain_min: i32,
+    grain_max: i32,
+    scaling_shift: i32,
+    shift: i32,
+    depth: i32,
+    min_value: i32,
+    from_luma: i32,
+    max_chroma: i32,
+    apply_luma: i32,
+    max_luma: i32,
+    unit_max: f32,
+    peak: f32,
 }
 
-int round2(int value, int n) {
-    return n == 0 ? value : shr(value + (1 << (n - 1)), n);
+@group(0) @binding(0) var<uniform> params: Grain;
+@group(0) @binding(1) var luma: texture_2d<f32>;
+@group(0) @binding(2) var chroma: texture_2d<f32>;
+@group(0) @binding(3) var templates: texture_2d<f32>;
+@group(0) @binding(4) var offsets: texture_2d<f32>;
+@group(0) @binding(5) var scaling_curves: texture_2d<f32>;
+
+// Division by 2^n rounding down, also for negative values (an arithmetic
+// shift).
+fn shr(value: i32, n: i32) -> i32 {
+    return value >> u32(n);
 }
 
-int luma_value(ivec2 at) {
-    return int(texelFetch(u_luma, at, 0).r * u_unorm + 0.5) >> u_shift;
+fn round2(value: i32, n: i32) -> i32 {
+    if n == 0 {
+        return value;
+    }
+    return shr(value + (1 << u32(n - 1)), n);
 }
 
-int template_grain(int plane, int row, int block, int i, int j) {
-    int offset = int(texelFetch(u_offsets, ivec2(block, row), 0).r);
-    int sub = plane == 0 ? 0 : 1;
-    int x = 3 + (2 >> sub) * (3 + (offset >> 4)) + j;
-    int y = 3 + (2 >> sub) * (3 + (offset & 15)) + i;
-    int first = plane == 0 ? 0 : (plane == 1 ? CB_ROW : CR_ROW);
-    return int(texelFetch(u_grain, ivec2(x, first + y), 0).r);
+fn luma_value(at: vec2<i32>) -> i32 {
+    return shr(i32(textureLoad(luma, at, 0).r * params.unit_max + 0.5), params.shift);
 }
 
-int blend(int previous, int current, int index, int sub) {
-    int mixed = sub == 1 ? previous * 23 + current * 22
-        : (index == 0 ? previous * 27 + current * 17 : previous * 17 + current * 27);
-    return clamp(round2(mixed, 5), u_grain_min, u_grain_max);
+fn template_grain(plane: i32, row: i32, block: i32, i: i32, j: i32) -> i32 {
+    let offset = i32(textureLoad(offsets, vec2<i32>(block, row), 0).r);
+    var sub = 1;
+    var first = CB_ROW;
+    if plane == 0 {
+        sub = 0;
+        first = 0;
+    } else if plane == 2 {
+        first = CR_ROW;
+    }
+    let x = 3 + (2 >> u32(sub)) * (3 + (offset >> 4u)) + j;
+    let y = 3 + (2 >> u32(sub)) * (3 + (offset & 15)) + i;
+    return i32(textureLoad(templates, vec2<i32>(x, first + y), 0).r);
 }
 
-int row_grain(int plane, int row, int i, int x) {
-    int sub = plane == 0 ? 0 : 1;
-    int size = 32 >> sub;
-    int block = x / size;
-    int j = x - block * size;
-    int grain = template_grain(plane, row, block, i, j);
-    if (u_overlap != 0 && block > 0 && j < (2 >> sub)) {
+fn blend(previous: i32, current: i32, index: i32, sub: i32) -> i32 {
+    var mixed = previous * 17 + current * 27;
+    if sub == 1 {
+        mixed = previous * 23 + current * 22;
+    } else if index == 0 {
+        mixed = previous * 27 + current * 17;
+    }
+    return clamp(round2(mixed, 5), params.grain_min, params.grain_max);
+}
+
+fn row_grain(plane: i32, row: i32, i: i32, x: i32) -> i32 {
+    let sub = select(1, 0, plane == 0);
+    let size = 32 >> u32(sub);
+    let block = x / size;
+    let j = x - block * size;
+    var grain = template_grain(plane, row, block, i, j);
+    if params.overlap != 0 && block > 0 && j < (2 >> u32(sub)) {
         grain = blend(template_grain(plane, row, block - 1, i, j + size), grain, j, sub);
     }
     return grain;
 }
 
-int grain_at(int plane, ivec2 at) {
-    int sub = plane == 0 ? 0 : 1;
-    int size = 32 >> sub;
-    int row = at.y / size;
-    int i = at.y - row * size;
-    int grain = row_grain(plane, row, i, at.x);
-    if (u_overlap != 0 && row > 0 && i < (2 >> sub)) {
+fn grain_at(plane: i32, at: vec2<i32>) -> i32 {
+    let sub = select(1, 0, plane == 0);
+    let size = 32 >> u32(sub);
+    let row = at.y / size;
+    let i = at.y - row * size;
+    var grain = row_grain(plane, row, i, at.x);
+    if params.overlap != 0 && row > 0 && i < (2 >> u32(sub)) {
         grain = blend(row_grain(plane, row - 1, i + size, at.x), grain, i, sub);
     }
     return grain;
 }
 
-int scaling(int curve, int value) {
-    ivec2 at = ivec2(value & 255, curve * u_scaling_rows + (value >> 8));
-    return int(texelFetch(u_scaling, at, 0).r);
+fn scaling(curve: i32, value: i32) -> i32 {
+    let at = vec2<i32>(value & 255, curve * params.scaling_rows + (value >> 8u));
+    return i32(textureLoad(scaling_curves, at, 0).r);
 }
 "#;
 
 /// First grain pass, at chroma resolution: grained Cb and Cr as integers.
 const CHROMA_GRAIN_SHADER: &str = r#"
-uniform ivec2 u_apply;
-uniform int u_from_luma;
-uniform ivec2 u_mult;
-uniform ivec2 u_mult_luma;
-uniform ivec2 u_uv_offset;
-uniform int u_max_chroma;
-out uvec4 f_value;
-void main() {
-    ivec2 at = ivec2(gl_FragCoord.xy);
-    ivec2 luma_at = at * 2;
-    int average = luma_value(luma_at);
-    if (luma_at.x + 1 < u_size.x) {
-        average = (average + luma_value(luma_at + ivec2(1, 0)) + 1) >> 1;
+@fragment
+fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<u32> {
+    let at = vec2<i32>(position.xy);
+    let luma_at = at * 2;
+    var average = luma_value(luma_at);
+    if luma_at.x + 1 < params.size.x {
+        average = (average + luma_value(luma_at + vec2<i32>(1, 0)) + 1) >> 1u;
     }
-    vec2 stored = texelFetch(u_chroma, at, 0).rg;
-    int values[2];
-    for (int plane = 0; plane < 2; plane++) {
-        int value = int(stored[plane] * u_unorm + 0.5) >> u_shift;
-        if (u_apply[plane] != 0) {
-            int merged = average;
-            int curve = 0;
-            if (u_from_luma == 0) {
-                int combined = average * u_mult_luma[plane] + value * u_mult[plane];
+    let stored = textureLoad(chroma, at, 0).rg;
+    var values = vec2<i32>(0, 0);
+    for (var plane = 0; plane < 2; plane++) {
+        var value = shr(i32(stored[plane] * params.unit_max + 0.5), params.shift);
+        if params.apply[plane] != 0 {
+            var merged = average;
+            var curve = 0;
+            if params.from_luma == 0 {
+                let combined = average * params.mult_luma[plane] + value * params.mult[plane];
                 merged = clamp(
-                    shr(combined, 6) + u_uv_offset[plane] * (1 << (u_depth - 8)),
+                    shr(combined, 6) + params.uv_offset[plane] * (1 << u32(params.depth - 8)),
                     0,
-                    (1 << u_depth) - 1
+                    (1 << u32(params.depth)) - 1
                 );
                 curve = plane + 1;
             }
-            int grain = round2(scaling(curve, merged) * grain_at(plane + 1, at), u_scaling_shift);
-            value = clamp(value + grain, u_min, u_max_chroma);
+            let grain = round2(
+                scaling(curve, merged) * grain_at(plane + 1, at),
+                params.scaling_shift
+            );
+            value = clamp(value + grain, params.min_value, params.max_chroma);
         }
         values[plane] = value;
     }
-    f_value = uvec4(uint(values[0]), uint(values[1]), 0u, 1u);
+    return vec4<u32>(u32(values.x), u32(values.y), 0u, 1u);
 }
 "#;
 
 /// Second grain pass, at full resolution: grained luma, chroma from the
 /// first pass filtered like the clean path's textures, converted to RGB.
 const LUMA_GRAIN_SHADER: &str = r#"
-uniform usampler2D u_chroma_grain;
-uniform int u_apply_luma;
-uniform int u_max_luma;
-uniform mat3 u_matrix;
-uniform vec3 u_offset;
-out vec4 f_color;
-vec2 grained_chroma(ivec2 at, ivec2 last) {
-    return vec2(texelFetch(u_chroma_grain, clamp(at, ivec2(0), last), 0).rg);
+@group(0) @binding(6) var chroma_grain: texture_2d<u32>;
+
+fn grained_chroma(at: vec2<i32>, last: vec2<i32>) -> vec2<f32> {
+    return vec2<f32>(textureLoad(chroma_grain, clamp(at, vec2<i32>(0), last), 0).rg);
 }
-void main() {
-    ivec2 at = ivec2(gl_FragCoord.xy);
-    int luma = luma_value(at);
-    if (u_apply_luma != 0) {
-        int grain = round2(scaling(0, luma) * grain_at(0, at), u_scaling_shift);
-        luma = clamp(luma + grain, u_min, u_max_luma);
+
+@fragment
+fn fs_main(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let at = vec2<i32>(position.xy);
+    var value = luma_value(at);
+    if params.apply_luma != 0 {
+        let grain = round2(scaling(0, value) * grain_at(0, at), params.scaling_shift);
+        value = clamp(value + grain, params.min_value, params.max_luma);
     }
-    vec2 position = (vec2(at) + 0.5) * 0.5 - 0.5;
-    vec2 base = floor(position);
-    vec2 weight = position - base;
-    ivec2 corner = ivec2(base);
-    ivec2 last = textureSize(u_chroma_grain, 0) - 1;
-    vec2 chroma = mix(
-        mix(grained_chroma(corner, last), grained_chroma(corner + ivec2(1, 0), last), weight.x),
-        mix(grained_chroma(corner + ivec2(0, 1), last), grained_chroma(corner + ivec2(1, 1), last), weight.x),
+    let spot = (vec2<f32>(at) + 0.5) * 0.5 - 0.5;
+    let base = floor(spot);
+    let weight = spot - base;
+    let corner = vec2<i32>(base);
+    let last = vec2<i32>(textureDimensions(chroma_grain, 0)) - 1;
+    let chroma_value = mix(
+        mix(
+            grained_chroma(corner, last),
+            grained_chroma(corner + vec2<i32>(1, 0), last),
+            weight.x
+        ),
+        mix(
+            grained_chroma(corner + vec2<i32>(0, 1), last),
+            grained_chroma(corner + vec2<i32>(1, 1), last),
+            weight.x
+        ),
         weight.y
     );
     // Back to the normalized values the clean path samples.
-    float unit = float(1 << u_shift) / u_unorm;
-    vec3 yuv = vec3(float(luma), chroma) * unit;
-    f_color = vec4(to_sdr(u_matrix * (yuv - u_offset)), 1.0);
+    let unit = f32(1 << u32(params.shift)) / params.unit_max;
+    let yuv = vec3<f32>(f32(value), chroma_value) * unit;
+    let rgb = to_sdr(params.matrix * (yuv - params.offset), params.transfer, params.peak);
+    return vec4<f32>(rgb, 1.0);
 }
 "#;
 
-/// Compile and link the vertex shader with `fragment`.
-fn program(
-    gl: &glow::Context,
-    version: ShaderVersion,
-    fragment: &str,
-) -> Result<glow::Program, String> {
-    let header = format!(
-        "{}\n#define CB_ROW {}\n#define CR_ROW {}\n",
-        version.version_declaration(),
-        grain::CB_ROW,
-        grain::CR_ROW
-    );
-    // SAFETY: GL calls on the current context with valid arguments.
-    unsafe {
-        let program = gl.create_program()?;
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX_SHADER),
-            (glow::FRAGMENT_SHADER, fragment),
-        ] {
-            let shader = gl.create_shader(kind)?;
-            gl.shader_source(shader, &format!("{header}{source}"));
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                let log = gl.get_shader_info_log(shader);
-                gl.delete_shader(shader);
-                gl.delete_program(program);
-                return Err(log);
-            }
-            gl.attach_shader(program, shader);
-            gl.delete_shader(shader);
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            let log = gl.get_program_info_log(program);
-            gl.delete_program(program);
-            return Err(log);
-        }
-        Ok(program)
+/// Run `work` on `device`, returning wgpu's validation errors as an `Err`
+/// instead of letting wgpu panic, so a failure here falls back to the CPU.
+fn checked<T>(device: &wgpu::Device, work: impl FnOnce() -> T) -> Result<T, String> {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let value = work();
+    match pollster::block_on(scope.pop()) {
+        Some(error) => Err(error.to_string()),
+        None => Ok(value),
     }
 }
 
-/// GL objects of the film grain passes.
+/// A render pipeline and the layout of its one bind group.
+struct Pass {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+}
+
+/// What a bind group entry of a pass holds.
 #[derive(Clone, Copy)]
+enum Slot {
+    Uniform,
+    /// A texture read with a filtering sampler.
+    Filtered,
+    /// A float texture read with textureLoad.
+    Loaded,
+    /// An unsigned integer texture read with textureLoad.
+    Unsigned,
+    Sampler,
+}
+
+impl Pass {
+    /// Compile `shader` (after the shared vertex shader) into a pipeline
+    /// drawing into `format`, its bindings numbered in the order of `slots`.
+    fn new(
+        device: &wgpu::Device,
+        label: &str,
+        shader: &str,
+        slots: &[Slot],
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let entries: Vec<_> = slots
+            .iter()
+            .enumerate()
+            .map(|(binding, slot)| wgpu::BindGroupLayoutEntry {
+                binding: binding as u32,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: match slot {
+                    Slot::Uniform => wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    Slot::Filtered | Slot::Loaded | Slot::Unsigned => wgpu::BindingType::Texture {
+                        sample_type: match slot {
+                            Slot::Filtered => wgpu::TextureSampleType::Float { filterable: true },
+                            Slot::Unsigned => wgpu::TextureSampleType::Uint,
+                            _ => wgpu::TextureSampleType::Float { filterable: false },
+                        },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    Slot::Sampler => {
+                        wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)
+                    }
+                },
+                count: None,
+            })
+            .collect();
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(label),
+            entries: &entries,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(format!("{VERTEX_SHADER}{shader}").into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(format.into())],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        Self { pipeline, layout }
+    }
+
+    /// Draw into `target` with `resources` bound in slot order.
+    fn draw(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::Texture,
+        resources: &[wgpu::BindingResource<'_>],
+    ) {
+        let entries: Vec<_> = resources
+            .iter()
+            .enumerate()
+            .map(|(binding, resource)| wgpu::BindGroupEntry {
+                binding: binding as u32,
+                resource: resource.clone(),
+            })
+            .collect();
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.layout,
+            entries: &entries,
+        });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+/// Uniform values laid out as WGSL's uniform rules place them: each field
+/// written at its own alignment.
+#[derive(Default)]
+struct Uniforms(Vec<u8>);
+
+impl Uniforms {
+    fn align(&mut self, alignment: usize) {
+        self.0.resize(self.0.len().next_multiple_of(alignment), 0);
+    }
+
+    fn float(mut self, value: f32) -> Self {
+        self.align(4);
+        self.0.extend_from_slice(&value.to_le_bytes());
+        self
+    }
+
+    fn int(mut self, value: i32) -> Self {
+        self.align(4);
+        self.0.extend_from_slice(&value.to_le_bytes());
+        self
+    }
+
+    fn pair(self, values: [i32; 2]) -> Self {
+        let mut this = self;
+        this.align(8);
+        this.int(values[0]).int(values[1])
+    }
+
+    fn float_pair(self, values: [f32; 2]) -> Self {
+        let mut this = self;
+        this.align(8);
+        this.float(values[0]).float(values[1])
+    }
+
+    fn triple(self, values: [f32; 3]) -> Self {
+        let mut this = self;
+        this.align(16);
+        this.float(values[0]).float(values[1]).float(values[2])
+    }
+
+    /// A column-major 3×3 matrix: three columns, each padded to 16 bytes.
+    fn matrix(self, values: &[f32; 9]) -> Self {
+        let mut this = self;
+        for column in values.chunks(3) {
+            this = this.triple([column[0], column[1], column[2]]);
+        }
+        this
+    }
+
+    /// The finished buffer contents, padded to the struct's 16-byte size.
+    fn finish(mut self) -> Vec<u8> {
+        self.align(16);
+        self.0
+    }
+}
+
+/// The film grain passes and their textures.
 struct GrainPasses {
-    chroma_program: glow::Program,
-    luma_program: glow::Program,
-    templates: glow::Texture,
-    offsets: glow::Texture,
-    scaling: glow::Texture,
-    /// Grained Cb and Cr of the current frame, and their size.
-    chroma: glow::Texture,
-    chroma_size: [u32; 2],
+    chroma_pass: Pass,
+    luma_pass: Pass,
+    /// Grained Cb and Cr of the current frame.
+    chroma: Option<wgpu::Texture>,
     /// The grained frame at full size, when it is drawn scaled.
-    full: glow::Texture,
-    full_size: [u32; 2],
+    full: Option<wgpu::Texture>,
 }
 
 impl GrainPasses {
-    fn new(gl: &glow::Context, version: ShaderVersion) -> Result<Self, String> {
-        let chroma_program = program(gl, version, &format!("{GRAIN_COMMON}{CHROMA_GRAIN_SHADER}"))?;
-        let luma_program = program(
-            gl,
-            version,
-            &format!("{GRAIN_COMMON}{TONE_MAP}{LUMA_GRAIN_SHADER}"),
-        )?;
-        // SAFETY: GL calls on the current context.
-        unsafe {
-            Ok(Self {
-                chroma_program,
-                luma_program,
-                templates: gl.create_texture()?,
-                offsets: gl.create_texture()?,
-                scaling: gl.create_texture()?,
-                chroma: gl.create_texture()?,
-                chroma_size: [0, 0],
-                full: gl.create_texture()?,
-                full_size: [0, 0],
-            })
-        }
-    }
-
-    fn delete(&self, gl: &glow::Context) {
-        // SAFETY: GL calls on the current context with objects it created.
-        unsafe {
-            gl.delete_program(self.chroma_program);
-            gl.delete_program(self.luma_program);
-            for texture in [
-                self.templates,
-                self.offsets,
-                self.scaling,
-                self.chroma,
-                self.full,
-            ] {
-                gl.delete_texture(texture);
-            }
+    fn new(device: &wgpu::Device) -> Self {
+        let common = format!(
+            "const CB_ROW: i32 = {};\nconst CR_ROW: i32 = {};\n{GRAIN_COMMON}",
+            grain::CB_ROW,
+            grain::CR_ROW
+        );
+        let shared = [
+            Slot::Uniform,
+            Slot::Loaded,
+            Slot::Loaded,
+            Slot::Loaded,
+            Slot::Loaded,
+            Slot::Loaded,
+        ];
+        let chroma_pass = Pass::new(
+            device,
+            "chroma grain",
+            &format!("{common}{CHROMA_GRAIN_SHADER}"),
+            &shared,
+            wgpu::TextureFormat::Rg16Uint,
+        );
+        let mut luma_slots = shared.to_vec();
+        luma_slots.push(Slot::Unsigned);
+        let luma_pass = Pass::new(
+            device,
+            "luma grain",
+            &format!("{common}{TONE_MAP}{LUMA_GRAIN_SHADER}"),
+            &luma_slots,
+            FRAME_FORMAT,
+        );
+        Self {
+            chroma_pass,
+            luma_pass,
+            chroma: None,
+            full: None,
         }
     }
 }
 
-/// Upload `values` (`width`×`height`) as a single-channel float texture,
-/// read with texelFetch.
-///
-/// # Safety
-/// The GL context must be current.
-unsafe fn upload_values(
-    gl: &glow::Context,
-    texture: glow::Texture,
+/// A texture of `width`×`height` that passes draw into and read from.
+fn target_texture(
+    device: &wgpu::Device,
+    label: &str,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    })
+}
+
+/// `values` (`width`×`height`) as a single-channel float texture, read with
+/// textureLoad.
+fn value_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
     width: usize,
     height: usize,
     values: &[f32],
-) {
+) -> wgpu::Texture {
     debug_assert_eq!(values.len(), width * height);
-    // SAFETY: f32 has no padding or invalid bit patterns as bytes.
-    let bytes =
-        unsafe { std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), values.len() * 4) };
-    // SAFETY: GL calls on the current context; `bytes` holds the whole image.
-    unsafe {
-        gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
-        gl.tex_image_2d(
-            glow::TEXTURE_2D,
-            0,
-            glow::R32F as i32,
-            width as i32,
-            height as i32,
-            0,
-            glow::RED,
-            glow::FLOAT,
-            glow::PixelUnpackData::Slice(Some(bytes)),
-        );
-        nearest(gl);
+    let size = wgpu::Extent3d {
+        width: width as u32,
+        height: height as u32,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("grain values"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let bytes: Vec<u8> = values
+        .iter()
+        .flat_map(|value| value.to_le_bytes())
+        .collect();
+    queue.write_texture(
+        texture.as_image_copy(),
+        &bytes,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width as u32 * 4),
+            rows_per_image: None,
+        },
+        size,
+    );
+    texture
+}
+
+/// The features the zero-copy video path needs from the device.
+pub const FEATURES: wgpu::Features =
+    wgpu::Features::VULKAN_EXTERNAL_MEMORY_DMA_BUF.union(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM);
+
+/// The Vulkan adapter of the GPU VA-API decodes on, so its DMA-BUFs import
+/// there: FFmpeg's default VA-API device is the first render node. Else the
+/// first discrete GPU, else the first adapter.
+pub fn pick_adapter(adapters: &[wgpu::Adapter]) -> Result<wgpu::Adapter, String> {
+    let id = |name: &str| {
+        let text = std::fs::read_to_string(format!("/sys/class/drm/renderD128/device/{name}"));
+        u32::from_str_radix(text.ok()?.trim().trim_start_matches("0x"), 16).ok()
+    };
+    let decoder = id("vendor").zip(id("device"));
+    adapters
+        .iter()
+        .find(|adapter| {
+            let info = adapter.get_info();
+            decoder == Some((info.vendor, info.device))
+        })
+        .or_else(|| {
+            adapters
+                .iter()
+                .find(|adapter| adapter.get_info().device_type == wgpu::DeviceType::DiscreteGpu)
+        })
+        .or_else(|| adapters.first())
+        .cloned()
+        .ok_or_else(|| "no Vulkan adapter".to_string())
+}
+
+/// What to ask of the device: the zero-copy video features where the
+/// adapter has them, and its own texture size limit, for large photos.
+pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
+    wgpu::DeviceDescriptor {
+        label: Some("ommata"),
+        required_features: FEATURES & adapter.features(),
+        required_limits: wgpu::Limits {
+            max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
+            ..wgpu::Limits::default()
+        },
+        ..Default::default()
     }
 }
 
-/// Sample the bound texture without filtering.
-///
-/// # Safety
-/// The GL context must be current.
-unsafe fn nearest(gl: &glow::Context) {
-    // SAFETY: GL calls on the current context.
-    unsafe {
-        for parameter in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
-            gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, glow::NEAREST as i32);
-        }
-        for parameter in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
-            gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, glow::CLAMP_TO_EDGE as i32);
-        }
-    }
-}
-
-/// Converts VA-API frames into GL textures and owns the texture egui shows
+/// Converts VA-API frames into textures and owns the texture egui shows
 /// video through.
 pub struct Gpu {
-    gl: Arc<glow::Context>,
-    egl: Egl,
-    program: glow::Program,
-    vertex_array: glow::VertexArray,
-    framebuffer: glow::Framebuffer,
-    read_framebuffer: glow::Framebuffer,
-    crop: Option<glow::UniformLocation>,
-    matrix: Option<glow::UniformLocation>,
-    offset: Option<glow::UniformLocation>,
-    transfer: Option<glow::UniformLocation>,
-    peak: Option<glow::UniformLocation>,
-    /// The texture registered with egui, its id, and its current size.
-    screen: Option<(glow::Texture, TextureId)>,
-    screen_size: [u32; 2],
-    garbage: Garbage,
-    /// Frames the GPU may still be reading, kept alive (so the decoder can't
-    /// reuse their surfaces) until their fence signals.
-    in_flight: Vec<(glow::Fence, VaFrame)>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    /// egui's renderer, which shows the screen texture; `None` in tests.
+    renderer: Option<Arc<RwLock<egui_wgpu::Renderer>>>,
+    convert_pass: Pass,
+    scale_pass: Pass,
+    smooth: wgpu::Sampler,
+    /// The texture egui shows video through, and its egui id.
+    screen: Option<(wgpu::Texture, TextureId)>,
     /// Set once an import fails; players then decode for the CPU.
     pub failed: bool,
-    /// Film grain passes; `None` if their shaders don't compile here.
+    /// Film grain passes, built for the first frame with grain.
     grain: Option<GrainPasses>,
 }
 
 impl Gpu {
-    /// Set up on the current GL context, or explain why zero-copy video
-    /// isn't available here.
-    pub fn new(gl: Arc<glow::Context>) -> Result<Self, String> {
-        let egl = Egl::load()?;
-        let version = ShaderVersion::get(&gl);
-        if !version.is_new_shader_interface() {
-            return Err("GLSL too old for the video shader".into());
+    /// Set up on `device`, or explain why zero-copy video isn't available
+    /// here. `renderer` is egui's, to show the screen texture with.
+    pub fn new(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        renderer: Option<Arc<RwLock<egui_wgpu::Renderer>>>,
+    ) -> Result<Self, String> {
+        let missing = FEATURES - device.features();
+        if !missing.is_empty() {
+            return Err(format!("the Vulkan device lacks {missing:?}"));
         }
-        let program = program(&gl, version, &format!("{TONE_MAP}{FRAGMENT_SHADER}"))?;
-        // Without the grain passes, frames with film grain go to the CPU.
-        let grain = GrainPasses::new(&gl, version)
-            .inspect_err(|error| eprintln!("ommata: film grain shader unavailable: {error}"))
-            .ok();
-        // SAFETY: GL calls on the current context with valid arguments.
-        unsafe {
-            gl.use_program(Some(program));
-            let luma = gl.get_uniform_location(program, "u_luma");
-            let chroma = gl.get_uniform_location(program, "u_chroma");
-            gl.uniform_1_i32(luma.as_ref(), 0);
-            gl.uniform_1_i32(chroma.as_ref(), 1);
-            gl.use_program(None);
-            Ok(Self {
-                crop: gl.get_uniform_location(program, "u_crop"),
-                matrix: gl.get_uniform_location(program, "u_matrix"),
-                offset: gl.get_uniform_location(program, "u_offset"),
-                transfer: gl.get_uniform_location(program, "u_transfer"),
-                peak: gl.get_uniform_location(program, "u_peak"),
-                vertex_array: gl.create_vertex_array()?,
-                framebuffer: gl.create_framebuffer()?,
-                read_framebuffer: gl.create_framebuffer()?,
-                program,
-                egl,
-                gl,
-                screen: None,
-                screen_size: [0, 0],
-                garbage: Garbage::default(),
-                in_flight: Vec::new(),
-                failed: false,
-                grain,
-            })
-        }
+        let (convert_pass, scale_pass) = checked(&device, || {
+            let convert_pass = Pass::new(
+                &device,
+                "convert",
+                &format!("{TONE_MAP}{CONVERT_SHADER}"),
+                &[Slot::Uniform, Slot::Filtered, Slot::Filtered, Slot::Sampler],
+                FRAME_FORMAT,
+            );
+            let scale_pass = Pass::new(
+                &device,
+                "scale",
+                SCALE_SHADER,
+                &[Slot::Filtered, Slot::Sampler],
+                FRAME_FORMAT,
+            );
+            (convert_pass, scale_pass)
+        })?;
+        let smooth = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("video"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        Ok(Self {
+            device,
+            queue,
+            renderer,
+            convert_pass,
+            scale_pass,
+            smooth,
+            screen: None,
+            failed: false,
+            grain: None,
+        })
     }
 
-    /// Create the screen texture and register it with egui (once).
-    pub fn register(&mut self, register: impl FnOnce(glow::Texture) -> TextureId) {
+    /// Create the screen texture and show it through egui (once).
+    pub fn register(&mut self) {
         if self.screen.is_some() {
             return;
         }
-        // SAFETY: GL call on the current context.
-        if let Ok(texture) = unsafe { self.gl.create_texture() } {
-            self.allocate(texture, 2, 2);
-            self.screen = Some((texture, register(texture)));
-            self.screen_size = [2, 2];
-        }
+        let texture = target_texture(&self.device, "screen", FRAME_FORMAT, 2, 2);
+        let id = match &self.renderer {
+            Some(renderer) => renderer.write().register_native_texture(
+                &self.device,
+                &texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                wgpu::FilterMode::Linear,
+            ),
+            None => TextureId::User(0),
+        };
+        self.screen = Some((texture, id));
     }
 
     /// The egui id of the screen texture.
     pub fn screen_id(&self) -> Option<TextureId> {
-        self.screen.map(|(_, id)| id)
+        self.screen.as_ref().map(|(_, id)| *id)
     }
 
-    /// Where players release textures from any thread.
-    pub fn garbage(&self) -> Garbage {
-        self.garbage.clone()
-    }
-
-    /// Release frames the GPU has finished reading.
-    fn retire(&mut self) {
-        let gl = &self.gl;
-        self.in_flight.retain(|(fence, _)| {
-            // SAFETY: GL calls on the current context with a live fence.
-            unsafe {
-                let status = gl.client_wait_sync(*fence, 0, 0);
-                let busy = status == glow::TIMEOUT_EXPIRED;
-                if !busy {
-                    gl.delete_sync(*fence);
-                }
-                busy
-            }
-        });
-    }
-
-    /// Delete textures released since the last frame, and release frames
-    /// the GPU is done with.
-    pub fn collect_garbage(&mut self) {
-        self.retire();
-        for texture in lock(&self.garbage).drain(..) {
-            // SAFETY: the texture was created by this context and is unused.
-            unsafe { self.gl.delete_texture(texture) };
+    /// Run the callbacks of finished GPU work, which release the decoder
+    /// surfaces it read.
+    pub fn collect_garbage(&self) {
+        if let Err(error) = self.device.poll(wgpu::PollType::Poll) {
+            eprintln!("ommata: GPU poll: {error}");
         }
     }
 
     /// A new RGBA texture of `width`×`height`.
-    pub fn new_texture(&self, width: u32, height: u32) -> Result<glow::Texture, String> {
-        // SAFETY: GL call on the current context.
-        let texture = unsafe { self.gl.create_texture()? };
-        self.allocate(texture, width, height);
-        Ok(texture)
+    pub fn new_texture(&self, width: u32, height: u32) -> wgpu::Texture {
+        target_texture(&self.device, "cached frame", FRAME_FORMAT, width, height)
     }
 
-    fn allocate(&self, texture: glow::Texture, width: u32, height: u32) {
-        let gl = &self.gl;
-        // SAFETY: GL calls on the current context with valid arguments.
-        unsafe {
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                glow::RGBA8 as i32,
-                width as i32,
-                height as i32,
-                0,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(None),
+    /// The screen texture at `width`×`height`, replaced (and shown through
+    /// egui in its place) when the size changes.
+    fn fit_screen(&mut self, width: u32, height: u32) -> Option<wgpu::Texture> {
+        let (texture, id) = self.screen.as_ref()?;
+        let id = *id;
+        if texture.width() == width.max(1) && texture.height() == height.max(1) {
+            return Some(texture.clone());
+        }
+        let texture = target_texture(&self.device, "screen", FRAME_FORMAT, width, height);
+        if let Some(renderer) = &self.renderer {
+            renderer.write().update_egui_texture_from_wgpu_texture(
+                &self.device,
+                &texture.create_view(&wgpu::TextureViewDescriptor::default()),
+                wgpu::FilterMode::Linear,
+                id,
             );
-            for (parameter, value) in [
-                (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
-                (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
-                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
-                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
-            ] {
-                gl.tex_parameter_i32(glow::TEXTURE_2D, parameter, value as i32);
-            }
-            gl.bind_texture(glow::TEXTURE_2D, None);
         }
-    }
-
-    /// Resize the screen texture to `width`×`height` if needed.
-    fn fit_screen(&mut self, width: u32, height: u32) -> Option<glow::Texture> {
-        let (texture, _) = self.screen?;
-        if self.screen_size != [width, height] {
-            self.allocate(texture, width, height);
-            self.screen_size = [width, height];
-        }
+        self.screen = Some((texture.clone(), id));
         Some(texture)
     }
 
@@ -935,62 +1112,27 @@ impl Gpu {
         let screen = self
             .fit_screen(frame.width, frame.height)
             .ok_or("no screen texture")?;
-        let (width, height) = (frame.width, frame.height);
-        self.convert(frame, screen, width, height)
+        self.convert(frame, &screen)
     }
 
-    /// Copy a converted cache texture of `width`×`height` onto the screen.
-    pub fn show_texture(&mut self, texture: glow::Texture, width: u32, height: u32) {
-        let Some(screen) = self.fit_screen(width, height) else {
+    /// Copy a converted cache texture onto the screen.
+    pub fn show_texture(&mut self, texture: &wgpu::Texture) {
+        let Some(screen) = self.fit_screen(texture.width(), texture.height()) else {
             return;
         };
-        let gl = &self.gl;
-        let (width, height) = (width as i32, height as i32);
-        // SAFETY: GL calls on the current context; both textures are complete
-        // RGBA8 textures of the same size.
-        unsafe {
-            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.read_framebuffer));
-            gl.framebuffer_texture_2d(
-                glow::READ_FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::TEXTURE_2D,
-                Some(texture),
-                0,
-            );
-            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.framebuffer));
-            gl.framebuffer_texture_2d(
-                glow::DRAW_FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::TEXTURE_2D,
-                Some(screen),
-                0,
-            );
-            gl.disable(glow::SCISSOR_TEST);
-            gl.blit_framebuffer(
-                0,
-                0,
-                width,
-                height,
-                0,
-                0,
-                width,
-                height,
-                glow::COLOR_BUFFER_BIT,
-                glow::NEAREST,
-            );
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-        }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_texture_to_texture(
+            texture.as_image_copy(),
+            screen.as_image_copy(),
+            texture.size(),
+        );
+        self.queue.submit([encoder.finish()]);
     }
 
-    /// Convert `frame` to RGB into `target`, scaled to `width`×`height`.
-    pub fn convert(
-        &mut self,
-        frame: VaFrame,
-        target: glow::Texture,
-        width: u32,
-        height: u32,
-    ) -> Result<(), String> {
-        self.retire();
+    /// Convert `frame` to RGB into `target`, scaled to its size.
+    pub fn convert(&mut self, frame: VaFrame, target: &wgpu::Texture) -> Result<(), String> {
         let mut descriptor = DrmDescriptor::default();
         // SAFETY: the surface is alive while `frame` is; libva fills the
         // descriptor and hands us ownership of its file descriptors.
@@ -1007,9 +1149,9 @@ impl Gpu {
             return Err(format!("vaExportSurfaceHandle failed ({status})"));
         }
         let count = (descriptor.num_objects as usize).min(4);
-        // Closed on return; EGL keeps its own references to the buffers.
+        // Closed on return; each imported plane holds its own duplicate.
         // SAFETY: libva gave us these descriptors to own.
-        let _fds: Vec<OwnedFd> = descriptor.objects[..count]
+        let fds: Vec<OwnedFd> = descriptor.objects[..count]
             .iter()
             .map(|object| unsafe { OwnedFd::from_raw_fd(object.fd) })
             .collect();
@@ -1019,405 +1161,314 @@ impl Gpu {
                 descriptor.fourcc
             ));
         }
-        let luma = self.import(&descriptor, 0, descriptor.width, descriptor.height)?;
+        let luma = self.import(&descriptor, &fds, 0, descriptor.width, descriptor.height)?;
         let chroma = self.import(
             &descriptor,
+            &fds,
             1,
             descriptor.width.div_ceil(2),
             descriptor.height.div_ceil(2),
-        );
-        let result = chroma.and_then(|chroma| {
-            let colors = colors(&frame.frame);
-            let drawn = match &frame.grain {
-                Some(grain) => {
-                    let wide = descriptor.layers[0].drm_format == DRM_FORMAT_R16;
-                    self.draw_grain(&luma, &chroma, grain, wide, colors, target, width, height)
-                }
-                None => {
-                    let crop = [
-                        frame.frame.width() as f32 / descriptor.width as f32,
-                        frame.frame.height() as f32 / descriptor.height as f32,
-                    ];
-                    self.draw(&luma, &chroma, crop, colors, target, width, height);
-                    Ok(())
-                }
-            };
-            self.release(chroma);
-            drawn
-        });
-        self.release(luma);
-        result?;
-        // SAFETY: GL calls on the current context.
-        let fence = unsafe { self.gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0)? };
-        // SAFETY: as above; submits the draw so the fence can signal.
-        unsafe { self.gl.flush() };
-        self.in_flight.push((fence, frame));
+        )?;
+        let colors = colors(&frame.frame);
+        if frame.grain.is_some() && self.grain.is_none() {
+            let device = &self.device;
+            self.grain = Some(checked(device, || GrainPasses::new(device))?);
+        }
+        let device = self.device.clone();
+        checked(&device, || {
+            self.encode(&frame, &descriptor, &luma, &chroma, &colors, target)
+        })?;
+        // The decoder may reuse the surface only once the GPU has read it.
+        self.queue.on_submitted_work_done(move || drop(frame));
         Ok(())
     }
 
-    /// Import layer `index` of `descriptor` as a GL texture.
+    /// Draw the imported planes of `frame` into `target` and submit it.
+    fn encode(
+        &mut self,
+        frame: &VaFrame,
+        descriptor: &DrmDescriptor,
+        luma: &wgpu::Texture,
+        chroma: &wgpu::Texture,
+        colors: &Colors,
+        target: &wgpu::Texture,
+    ) {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        match &frame.grain {
+            Some(grain) => {
+                let wide = descriptor.layers[0].drm_format == DRM_FORMAT_R16;
+                self.draw_grain(&mut encoder, luma, chroma, grain, wide, colors, target);
+            }
+            None => {
+                let crop = [
+                    frame.frame.width() as f32 / descriptor.width as f32,
+                    frame.frame.height() as f32 / descriptor.height as f32,
+                ];
+                let uniforms = Uniforms::default()
+                    .matrix(&colors.matrix)
+                    .triple(colors.offset)
+                    .int(colors.transfer as i32)
+                    .float_pair(crop)
+                    .float(colors.peak)
+                    .finish();
+                let buffer = self.uniform_buffer(&uniforms);
+                self.convert_pass.draw(
+                    &self.device,
+                    &mut encoder,
+                    target,
+                    &[
+                        buffer.as_entire_binding(),
+                        wgpu::BindingResource::TextureView(&view(luma)),
+                        wgpu::BindingResource::TextureView(&view(chroma)),
+                        wgpu::BindingResource::Sampler(&self.smooth),
+                    ],
+                );
+            }
+        }
+        self.queue.submit([encoder.finish()]);
+    }
+
+    fn uniform_buffer(&self, contents: &[u8]) -> wgpu::Buffer {
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("video uniforms"),
+            size: contents.len() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.queue.write_buffer(&buffer, 0, contents);
+        buffer
+    }
+
+    /// Import layer `index` of `descriptor` as a texture.
     fn import(
         &self,
         descriptor: &DrmDescriptor,
+        fds: &[OwnedFd],
         index: usize,
         width: u32,
         height: u32,
-    ) -> Result<Imported, String> {
+    ) -> Result<wgpu::Texture, String> {
         let layer = descriptor.layers[index];
-        let object = descriptor.objects[layer.object_index[0] as usize];
-        let mut attributes = vec![
-            EGL_WIDTH,
-            width as i32,
-            EGL_HEIGHT,
-            height as i32,
-            EGL_LINUX_DRM_FOURCC_EXT,
-            layer.drm_format as i32,
-            EGL_DMA_BUF_PLANE0_FD_EXT,
-            object.fd,
-            EGL_DMA_BUF_PLANE0_OFFSET_EXT,
-            layer.offset[0] as i32,
-            EGL_DMA_BUF_PLANE0_PITCH_EXT,
-            layer.pitch[0] as i32,
-        ];
-        if object.modifier != DRM_FORMAT_MOD_INVALID {
-            attributes.extend([
-                EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT,
-                object.modifier as u32 as i32,
-                EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT,
-                (object.modifier >> 32) as u32 as i32,
-            ]);
-        }
-        attributes.push(EGL_NONE);
-        // SAFETY: valid display and attribute list; a null context and
-        // buffer are what EGL_LINUX_DMA_BUF_EXT requires.
-        let image = unsafe {
-            (self.egl.create_image)(
-                self.egl.display,
-                std::ptr::null_mut(),
-                EGL_LINUX_DMA_BUF_EXT,
-                std::ptr::null_mut(),
-                attributes.as_ptr(),
-            )
+        let object_index = layer.object_index[0] as usize;
+        let object = descriptor.objects[object_index];
+        let format = plane_format(layer.drm_format)
+            .ok_or_else(|| format!("unsupported plane format {:#x}", layer.drm_format))?;
+        let fd = fds
+            .get(object_index)
+            .ok_or("plane without a buffer")?
+            .try_clone()
+            .map_err(|error| format!("duplicate DMA-BUF: {error}"))?;
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
         };
-        if image.is_null() {
-            return Err(format!(
-                "EGL import of format {:#x} modifier {:#x} failed",
-                layer.drm_format, object.modifier
-            ));
-        }
-        // SAFETY: GL calls on the current context; the image is valid.
-        unsafe {
-            let texture = self.gl.create_texture().inspect_err(|_| {
-                (self.egl.destroy_image)(self.egl.display, image);
-            })?;
-            self.gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            (self.egl.image_target_texture)(glow::TEXTURE_2D, image);
-            for parameter in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] {
-                self.gl
-                    .tex_parameter_i32(glow::TEXTURE_2D, parameter, glow::LINEAR as i32);
-            }
-            for parameter in [glow::TEXTURE_WRAP_S, glow::TEXTURE_WRAP_T] {
-                self.gl
-                    .tex_parameter_i32(glow::TEXTURE_2D, parameter, glow::CLAMP_TO_EDGE as i32);
-            }
-            Ok(Imported { image, texture })
-        }
+        let hal_descriptor = wgpu::hal::TextureDescriptor {
+            label: Some("video plane"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUses::RESOURCE,
+            memory_flags: wgpu::hal::MemoryFlags::empty(),
+            view_formats: Vec::new(),
+        };
+        let modifier = if object.modifier == DRM_FORMAT_MOD_INVALID {
+            DRM_FORMAT_MOD_LINEAR
+        } else {
+            object.modifier
+        };
+        // SAFETY: the device has VULKAN_EXTERNAL_MEMORY_DMA_BUF (checked in
+        // new); the fd is a DMA-BUF holding this plane at the given offset,
+        // pitch and modifier, as libva described it.
+        let hal_texture = unsafe {
+            let hal_device = self
+                .device
+                .as_hal::<wgpu::hal::api::Vulkan>()
+                .ok_or("not a Vulkan device")?;
+            hal_device
+                .texture_from_dmabuf_fd(
+                    fd,
+                    &hal_descriptor,
+                    modifier,
+                    u64::from(layer.pitch[0]),
+                    u64::from(layer.offset[0]),
+                )
+                .map_err(|error| {
+                    format!(
+                        "Vulkan import of format {:#x} modifier {modifier:#x} failed: {error}",
+                        layer.drm_format
+                    )
+                })?
+        };
+        // SAFETY: the texture was created on this device from the
+        // descriptor above and is ready to read.
+        let texture = unsafe {
+            self.device
+                .create_texture_from_hal::<wgpu::hal::api::Vulkan>(
+                    hal_texture,
+                    &wgpu::TextureDescriptor {
+                        label: Some("video plane"),
+                        size,
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    },
+                    wgpu::TextureUses::UNINITIALIZED,
+                )
+        };
+        Ok(texture)
     }
 
-    fn release(&self, imported: Imported) {
-        // SAFETY: both were created by import() and are no longer used.
-        unsafe {
-            self.gl.delete_texture(imported.texture);
-            (self.egl.destroy_image)(self.egl.display, imported.image);
-        }
-    }
-
-    /// Draw `luma` and `chroma` with `grain` added into `target`
-    /// (`width`×`height`): grain at full resolution in two passes, then
-    /// scaled into `target` if it is another size. `wide` planes hold 16-bit
-    /// samples (P010), others 8-bit.
+    /// Draw `luma` and `chroma` with `grain` added into `target`: grain at
+    /// full resolution in two passes, then scaled into `target` if it is
+    /// another size. `wide` planes hold 16-bit samples (P010), others 8-bit.
     #[allow(clippy::too_many_arguments)]
     fn draw_grain(
         &mut self,
-        luma: &Imported,
-        chroma: &Imported,
+        encoder: &mut wgpu::CommandEncoder,
+        luma: &wgpu::Texture,
+        chroma: &wgpu::Texture,
         grain: &Grain,
         wide: bool,
-        colors: Colors,
-        target: glow::Texture,
-        width: u32,
-        height: u32,
-    ) -> Result<(), String> {
-        let mut passes = self.grain.ok_or("no film grain shader")?;
-        let gl = &self.gl;
+        colors: &Colors,
+        target: &wgpu::Texture,
+    ) {
+        let device = &self.device;
+        let Some(passes) = &mut self.grain else {
+            return;
+        };
         let (full_width, full_height) = (grain.width as u32, grain.height as u32);
         let chroma_size = [full_width.div_ceil(2), full_height.div_ceil(2)];
-        let direct = [width, height] == [full_width, full_height];
+        let direct = [target.width(), target.height()] == [full_width, full_height];
         let (grain_min, grain_max) = grain.grain_range();
-        // SAFETY: GL calls on the current context with valid objects. State
-        // egui relies on (framebuffer, texture units, program) is restored.
-        unsafe {
-            upload_values(
-                gl,
-                passes.templates,
-                grain::TEXTURE_WIDTH,
-                grain::TEXTURE_HEIGHT,
-                &grain.template_texture(),
-            );
-            upload_values(
-                gl,
-                passes.offsets,
-                grain.blocks,
-                grain.rows,
-                &grain.offset_texture(),
-            );
-            upload_values(
-                gl,
-                passes.scaling,
-                256,
-                grain.scaling_rows() * 3,
-                &grain.scaling_texture(),
-            );
-            if passes.chroma_size != chroma_size {
-                gl.bind_texture(glow::TEXTURE_2D, Some(passes.chroma));
-                gl.tex_image_2d(
-                    glow::TEXTURE_2D,
-                    0,
-                    glow::RG16UI as i32,
-                    chroma_size[0] as i32,
-                    chroma_size[1] as i32,
-                    0,
-                    glow::RG_INTEGER,
-                    glow::UNSIGNED_SHORT,
-                    glow::PixelUnpackData::Slice(None),
-                );
-                nearest(gl);
-                passes.chroma_size = chroma_size;
-            }
-            if !direct && passes.full_size != [full_width, full_height] {
-                self.allocate(passes.full, full_width, full_height);
-                passes.full_size = [full_width, full_height];
-            }
-            for (unit, texture) in [
-                (0, luma.texture),
-                (1, chroma.texture),
-                (2, passes.templates),
-                (3, passes.offsets),
-                (4, passes.scaling),
-                (5, passes.chroma),
-            ] {
-                gl.active_texture(glow::TEXTURE0 + unit);
-                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            }
-            let common = |program: glow::Program| {
-                gl.use_program(Some(program));
-                let int = move |name: &str, value: i32| {
-                    gl.uniform_1_i32(gl.get_uniform_location(program, name).as_ref(), value);
-                };
-                for (unit, name) in ["u_luma", "u_chroma", "u_grain", "u_offsets", "u_scaling"]
-                    .iter()
-                    .enumerate()
+        let templates = value_texture(
+            device,
+            &self.queue,
+            grain::TEXTURE_WIDTH,
+            grain::TEXTURE_HEIGHT,
+            &grain.template_texture(),
+        );
+        let offsets = value_texture(
+            device,
+            &self.queue,
+            grain.blocks,
+            grain.rows,
+            &grain.offset_texture(),
+        );
+        let scaling = value_texture(
+            device,
+            &self.queue,
+            256,
+            grain.scaling_rows() * 3,
+            &grain.scaling_texture(),
+        );
+        let chroma_grain = match &passes.chroma {
+            Some(texture) if [texture.width(), texture.height()] == chroma_size => texture.clone(),
+            _ => target_texture(
+                device,
+                "chroma grain",
+                wgpu::TextureFormat::Rg16Uint,
+                chroma_size[0],
+                chroma_size[1],
+            ),
+        };
+        passes.chroma = Some(chroma_grain.clone());
+        let output = if direct {
+            target.clone()
+        } else {
+            match &passes.full {
+                Some(texture)
+                    if [texture.width(), texture.height()] == [full_width, full_height] =>
                 {
-                    int(name, unit as i32);
+                    texture.clone()
                 }
-                int("u_scaling_rows", grain.scaling_rows() as i32);
-                int("u_overlap", i32::from(grain.overlap));
-                int("u_grain_min", grain_min);
-                int("u_grain_max", grain_max);
-                int("u_scaling_shift", grain.scaling_shift);
-                int("u_shift", if wide { 16 - grain.depth as i32 } else { 0 });
-                int("u_depth", grain.depth as i32);
-                int("u_min", grain.min);
-                gl.uniform_1_f32(
-                    gl.get_uniform_location(program, "u_unorm").as_ref(),
-                    if wide { 65535.0 } else { 255.0 },
-                );
-                gl.uniform_2_i32(
-                    gl.get_uniform_location(program, "u_size").as_ref(),
-                    full_width as i32,
-                    full_height as i32,
-                );
-                int
-            };
-            gl.disable(glow::SCISSOR_TEST);
-            gl.disable(glow::BLEND);
-            gl.bind_vertex_array(Some(self.vertex_array));
-
-            // Pass 1: Cb and Cr at chroma resolution.
-            let program = passes.chroma_program;
-            let int = common(program);
-            let pair = |name: &str, values: [i32; 2]| {
-                gl.uniform_2_i32(
-                    gl.get_uniform_location(program, name).as_ref(),
-                    values[0],
-                    values[1],
-                );
-            };
-            pair("u_apply", grain.apply_chroma.map(i32::from));
-            pair("u_mult", grain.uv_mult);
-            pair("u_mult_luma", grain.uv_mult_luma);
-            pair("u_uv_offset", grain.uv_offset);
-            int("u_from_luma", i32::from(grain.from_luma));
-            int("u_max_chroma", grain.max_chroma);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
-            gl.framebuffer_texture_2d(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::TEXTURE_2D,
-                Some(passes.chroma),
-                0,
-            );
-            gl.viewport(0, 0, chroma_size[0] as i32, chroma_size[1] as i32);
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
-
-            // Pass 2: luma, and the frame in RGB at full resolution.
-            let program = passes.luma_program;
-            let int = common(program);
-            int("u_chroma_grain", 5);
-            int("u_apply_luma", i32::from(grain.apply_luma));
-            int("u_max_luma", grain.max_luma);
-            gl.uniform_matrix_3_f32_slice(
-                gl.get_uniform_location(program, "u_matrix").as_ref(),
-                false,
-                &colors.matrix,
-            );
-            let [y, u, v] = colors.offset;
-            gl.uniform_3_f32(
-                gl.get_uniform_location(program, "u_offset").as_ref(),
-                y,
-                u,
-                v,
-            );
-            int("u_transfer", colors.transfer as i32);
-            gl.uniform_1_f32(
-                gl.get_uniform_location(program, "u_peak").as_ref(),
-                colors.peak,
-            );
-            let output = if direct { target } else { passes.full };
-            gl.framebuffer_texture_2d(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::TEXTURE_2D,
-                Some(output),
-                0,
-            );
-            gl.viewport(0, 0, full_width as i32, full_height as i32);
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
-
-            if !direct {
-                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.read_framebuffer));
-                gl.framebuffer_texture_2d(
-                    glow::READ_FRAMEBUFFER,
-                    glow::COLOR_ATTACHMENT0,
-                    glow::TEXTURE_2D,
-                    Some(passes.full),
-                    0,
-                );
-                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(self.framebuffer));
-                gl.framebuffer_texture_2d(
-                    glow::DRAW_FRAMEBUFFER,
-                    glow::COLOR_ATTACHMENT0,
-                    glow::TEXTURE_2D,
-                    Some(target),
-                    0,
-                );
-                gl.blit_framebuffer(
-                    0,
-                    0,
-                    full_width as i32,
-                    full_height as i32,
-                    0,
-                    0,
-                    width as i32,
-                    height as i32,
-                    glow::COLOR_BUFFER_BIT,
-                    glow::LINEAR,
-                );
+                _ => target_texture(
+                    device,
+                    "grained frame",
+                    FRAME_FORMAT,
+                    full_width,
+                    full_height,
+                ),
             }
-
-            for unit in (0..6).rev() {
-                gl.active_texture(glow::TEXTURE0 + unit);
-                gl.bind_texture(glow::TEXTURE_2D, None);
-            }
-            gl.bind_vertex_array(None);
-            gl.use_program(None);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        };
+        if !direct {
+            passes.full = Some(output.clone());
         }
-        self.grain = Some(passes);
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn draw(
-        &self,
-        luma: &Imported,
-        chroma: &Imported,
-        crop: [f32; 2],
-        colors: Colors,
-        target: glow::Texture,
-        width: u32,
-        height: u32,
-    ) {
-        let gl = &self.gl;
-        // SAFETY: GL calls on the current context with valid objects. State
-        // egui relies on (framebuffer, texture unit, program) is restored;
-        // egui sets everything else itself before it paints.
-        unsafe {
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.framebuffer));
-            gl.framebuffer_texture_2d(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::TEXTURE_2D,
-                Some(target),
-                0,
+        let uniforms = Uniforms::default()
+            .matrix(&colors.matrix)
+            .triple(colors.offset)
+            .int(colors.transfer as i32)
+            .pair([full_width as i32, full_height as i32])
+            .pair(grain.apply_chroma.map(i32::from))
+            .pair(grain.uv_mult)
+            .pair(grain.uv_mult_luma)
+            .pair(grain.uv_offset)
+            .int(grain.scaling_rows() as i32)
+            .int(i32::from(grain.overlap))
+            .int(grain_min)
+            .int(grain_max)
+            .int(grain.scaling_shift)
+            .int(if wide { 16 - grain.depth as i32 } else { 0 })
+            .int(grain.depth as i32)
+            .int(grain.min)
+            .int(i32::from(grain.from_luma))
+            .int(grain.max_chroma)
+            .int(i32::from(grain.apply_luma))
+            .int(grain.max_luma)
+            .float(if wide { 65535.0 } else { 255.0 })
+            .float(colors.peak)
+            .finish();
+        let buffer = self.uniform_buffer(&uniforms);
+        let views = [luma, chroma, &templates, &offsets, &scaling].map(view);
+        let chroma_view = view(&chroma_grain);
+        let mut resources = vec![buffer.as_entire_binding()];
+        resources.extend(views.iter().map(wgpu::BindingResource::TextureView));
+        let Some(passes) = &self.grain else {
+            return;
+        };
+        // Pass 1: Cb and Cr at chroma resolution.
+        passes
+            .chroma_pass
+            .draw(&self.device, encoder, &chroma_grain, &resources);
+        // Pass 2: luma, and the frame in RGB at full resolution.
+        resources.push(wgpu::BindingResource::TextureView(&chroma_view));
+        passes
+            .luma_pass
+            .draw(&self.device, encoder, &output, &resources);
+        if !direct {
+            let output_view = view(&output);
+            self.scale_pass.draw(
+                &self.device,
+                encoder,
+                target,
+                &[
+                    wgpu::BindingResource::TextureView(&output_view),
+                    wgpu::BindingResource::Sampler(&self.smooth),
+                ],
             );
-            gl.viewport(0, 0, width as i32, height as i32);
-            gl.disable(glow::SCISSOR_TEST);
-            gl.disable(glow::BLEND);
-            gl.use_program(Some(self.program));
-            gl.uniform_2_f32(self.crop.as_ref(), crop[0], crop[1]);
-            gl.uniform_matrix_3_f32_slice(self.matrix.as_ref(), false, &colors.matrix);
-            let [y, u, v] = colors.offset;
-            gl.uniform_3_f32(self.offset.as_ref(), y, u, v);
-            gl.uniform_1_i32(self.transfer.as_ref(), colors.transfer as i32);
-            gl.uniform_1_f32(self.peak.as_ref(), colors.peak);
-            gl.active_texture(glow::TEXTURE1);
-            gl.bind_texture(glow::TEXTURE_2D, Some(chroma.texture));
-            gl.active_texture(glow::TEXTURE0);
-            gl.bind_texture(glow::TEXTURE_2D, Some(luma.texture));
-            gl.bind_vertex_array(Some(self.vertex_array));
-            gl.draw_arrays(glow::TRIANGLES, 0, 3);
-            gl.bind_vertex_array(None);
-            gl.bind_texture(glow::TEXTURE_2D, None);
-            gl.use_program(None);
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
     }
+}
+
+/// A view of all of `texture`.
+fn view(texture: &wgpu::Texture) -> wgpu::TextureView {
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
 }
 
 impl Drop for Gpu {
     fn drop(&mut self) {
-        // SAFETY: waits for all GPU work before frames are released.
-        unsafe { self.gl.finish() };
-        self.collect_garbage();
-        // SAFETY: deletes objects this context created; the screen texture
-        // belongs to egui's painter once registered.
-        unsafe {
-            self.gl.delete_program(self.program);
-            self.gl.delete_vertex_array(self.vertex_array);
-            self.gl.delete_framebuffer(self.framebuffer);
-            self.gl.delete_framebuffer(self.read_framebuffer);
-        }
-        if let Some(grain) = &self.grain {
-            grain.delete(&self.gl);
+        // Frames still being read go back to their decoders once read.
+        if let Err(error) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+            eprintln!("ommata: GPU wait: {error}");
         }
     }
-}
-
-/// A DMA-BUF plane imported as a GL texture.
-struct Imported {
-    image: *mut c_void,
-    texture: glow::Texture,
 }
 
 /// YUV to RGB conversion for the shader: rgb = matrix * (yuv - offset),
@@ -1555,118 +1606,76 @@ fn colors(frame: &ff::frame::Video) -> Colors {
 
 #[cfg(test)]
 impl Gpu {
-    /// The screen texture's pixels (RGBA rows, bottom-up as GL reads them)
-    /// and size.
+    /// The screen texture's pixels (RGBA rows, top-down) and size.
     pub fn read_screen(&self) -> (Vec<u8>, [u32; 2]) {
-        let [width, height] = self.screen_size;
-        let mut pixels = vec![0; width as usize * height as usize * 4];
-        if let Some((texture, _)) = self.screen {
-            // SAFETY: GL calls on the current context; the buffer fits.
-            unsafe {
-                let gl = &self.gl;
-                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.read_framebuffer));
-                gl.framebuffer_texture_2d(
-                    glow::FRAMEBUFFER,
-                    glow::COLOR_ATTACHMENT0,
-                    glow::TEXTURE_2D,
-                    Some(texture),
-                    0,
-                );
-                gl.read_pixels(
-                    0,
-                    0,
-                    width as i32,
-                    height as i32,
-                    glow::RGBA,
-                    glow::UNSIGNED_BYTE,
-                    glow::PixelPackData::Slice(Some(&mut pixels)),
-                );
-                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-            }
+        match &self.screen {
+            Some((texture, _)) => (
+                read_texture(&self.device, &self.queue, texture),
+                [texture.width(), texture.height()],
+            ),
+            None => (Vec::new(), [0, 0]),
         }
-        (pixels, self.screen_size)
     }
 }
 
-/// A windowless EGL context for running the GPU path under `cargo test`.
+/// The pixels of an RGBA8 `texture`, rows top-down, for tests.
 #[cfg(test)]
-pub mod headless {
-    use super::*;
+pub fn read_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+) -> Vec<u8> {
+    let [width, height] = [texture.width(), texture.height()];
+    let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("readback"),
+        size: u64::from(row * height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: None,
+            },
+        },
+        texture.size(),
+    );
+    queue.submit([encoder.finish()]);
+    buffer.slice(..).map_async(wgpu::MapMode::Read, |result| {
+        result.expect("map the readback buffer");
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .expect("GPU wait");
+    let mapped = buffer
+        .slice(..)
+        .get_mapped_range()
+        .expect("mapped readback");
+    mapped
+        .chunks(row as usize)
+        .flat_map(|line| &line[..width as usize * 4])
+        .copied()
+        .collect()
+}
 
-    const EGL_PLATFORM_SURFACELESS_MESA: u32 = 0x31DD;
-    const EGL_OPENGL_API: u32 = 0x30A2;
-    const EGL_CONTEXT_MAJOR_VERSION: i32 = 0x3098;
-    const EGL_CONTEXT_MINOR_VERSION: i32 = 0x30FB;
-    const EGL_CONTEXT_OPENGL_PROFILE_MASK: i32 = 0x30FD;
-
-    /// Keeps libEGL loaded while the context is in use.
-    pub struct Context {
-        _library: libloading::Library,
-    }
-
-    /// Make a GL 3.3 core context current on this thread.
-    pub fn context() -> (Context, Arc<glow::Context>) {
-        type GetPlatformDisplay =
-            unsafe extern "C" fn(u32, *mut c_void, *const isize) -> *mut c_void;
-        type Initialize = unsafe extern "C" fn(*mut c_void, *mut i32, *mut i32) -> u32;
-        type BindApi = unsafe extern "C" fn(u32) -> u32;
-        type CreateContext =
-            unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *const i32) -> *mut c_void;
-        type MakeCurrent =
-            unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void) -> u32;
-        type GetProcAddress = unsafe extern "C" fn(*const c_char) -> *mut c_void;
-        // SAFETY: test-only EGL setup following the EGL 1.5 specification.
-        unsafe {
-            let library = libloading::Library::new("libEGL.so.1").expect("libEGL");
-            let display = library
-                .get::<GetPlatformDisplay>(b"eglGetPlatformDisplay\0")
-                .unwrap()(
-                EGL_PLATFORM_SURFACELESS_MESA,
-                std::ptr::null_mut(),
-                std::ptr::null(),
-            );
-            assert!(!display.is_null(), "no surfaceless EGL display");
-            let (mut major, mut minor) = (0, 0);
-            assert_eq!(
-                library.get::<Initialize>(b"eglInitialize\0").unwrap()(
-                    display, &mut major, &mut minor
-                ),
-                1
-            );
-            library.get::<BindApi>(b"eglBindAPI\0").unwrap()(EGL_OPENGL_API);
-            let attributes = [
-                EGL_CONTEXT_MAJOR_VERSION,
-                3,
-                EGL_CONTEXT_MINOR_VERSION,
-                3,
-                EGL_CONTEXT_OPENGL_PROFILE_MASK,
-                1,
-                EGL_NONE,
-            ];
-            let context = library.get::<CreateContext>(b"eglCreateContext\0").unwrap()(
-                display,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                attributes.as_ptr(),
-            );
-            assert!(!context.is_null(), "no EGL context");
-            let made = library.get::<MakeCurrent>(b"eglMakeCurrent\0").unwrap()(
-                display,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                context,
-            );
-            assert_eq!(made, 1);
-            let get_proc = *library
-                .get::<GetProcAddress>(b"eglGetProcAddress\0")
-                .unwrap();
-            let gl = glow::Context::from_loader_function(|name| {
-                let name = std::ffi::CString::new(name).unwrap();
-                get_proc(name.as_ptr()).cast_const()
-            });
-            (Context { _library: library }, Arc::new(gl))
-        }
-    }
+/// A Vulkan device without a window, for running the GPU path under
+/// `cargo test`.
+#[cfg(test)]
+pub fn headless() -> (wgpu::Device, wgpu::Queue) {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::VULKAN,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+    let adapter = pick_adapter(&adapters).expect("no Vulkan adapter");
+    pollster::block_on(adapter.request_device(&device_descriptor(&adapter)))
+        .expect("no Vulkan device")
 }
 
 #[cfg(test)]

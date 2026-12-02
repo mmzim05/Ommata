@@ -22,8 +22,10 @@ the new version.
 
 ### Changed
 
+- Ommata draws with Vulkan instead of OpenGL, so it needs a Vulkan driver (`vulkan-radeon`,
+  `vulkan-intel` or NVIDIA's own). Video still decodes on the GPU and goes straight to the
+  screen without passing through the CPU.
 - Double-clicking a photo or video fits it to the window again instead of going fullscreen.
-
 - Trim handles are bars square on the side facing the kept part and rounded on the outside,
   with a grip line down the middle. They keep their size while dragged.
 - Around a video, the background fades to black along with the bars.

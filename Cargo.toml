@@ -18,15 +18,17 @@ pre-release-replacements = [
 ]
 
 [dependencies]
-eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "accesskit"] }
+eframe = { version = "0.37", default-features = false, features = ["wgpu_no_default_features", "wayland", "x11", "default_fonts", "accesskit"] }
+# Vulkan only; `wgpu::hal` imports VA-API's DMA-BUFs for zero-copy video (src/gpu.rs).
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan"] }
+# Waits on wgpu's error scopes and, in tests, its device requests.
+pollster = "0.4"
 ffmpeg-next = { version = "9", default-features = false, features = ["codec", "format", "software-resampling", "software-scaling"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff", "bmp", "gif"] }
 cpal = "0.18"
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 trash = "5"
 rawler = "0.8.0"
-# Loads libEGL at runtime for zero-copy video (src/gpu.rs); already used by glutin.
-libloading = "0.8"
 fast_image_resize = { version = "6.1.0", features = ["image", "rayon"] }
 quick-xml = "0.41"
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }

@@ -119,6 +119,11 @@ the new version;
 See [Build from source](#build-from-source). Installing this way also gives you RAW
 thumbnails in your file manager.
 
+### Graphics
+
+Ommata draws with Vulkan, so it needs your graphics driver's Vulkan package: `vulkan-radeon`
+(AMD), `vulkan-intel` (Intel) or `nvidia-utils` (NVIDIA).
+
 ### For smooth video
 
 Install your graphics driver's video package, otherwise video decodes on the CPU:

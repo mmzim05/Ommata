@@ -14,11 +14,12 @@ depends=(
   'glibc'
   'hicolor-icon-theme' # owns the directory the icon is installed into
   'libdrm'             # linked through libva-drm
-  'libglvnd'           # libEGL, loaded at runtime for the GL window and zero-copy video
   'libva'              # GPU video decoding (VA-API)
   'libxkbcommon'       # keyboard maps, loaded by the window toolkit
   'wayland'            # libwayland-client, loaded by the window toolkit
   'svt-av1'            # re-encodes the frames before a frame-exact trim cut
+  'vulkan-driver'      # draws the window and imports decoded video frames
+  'vulkan-icd-loader'  # libvulkan, loaded at runtime
   'x264'
   'x265'
   'xdg-utils'          # xdg-open, for links

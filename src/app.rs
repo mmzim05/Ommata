@@ -34,7 +34,7 @@ const CHROME_SECS: f64 = 3.0;
 type LoadResult = (PathBuf, Result<Decoded, String>);
 
 /// Background image decoding. Created before the window so the first image
-/// decodes while the GL context is still starting up.
+/// decodes while the GPU device is still starting up.
 pub struct Loader {
     sender: Sender<LoadResult>,
     receiver: Receiver<LoadResult>,
@@ -336,7 +336,7 @@ pub struct App {
     wave: Option<(PathBuf, Arc<Waveform>)>,
     /// Seek-bar columns, cached by (columns, smoothing, levels decoded so far).
     wave_cache: Option<((usize, u32, usize), Vec<f32>)>,
-    /// Zero-copy video on the window's GL context, when available.
+    /// Zero-copy video on the window's Vulkan device, when available.
     gpu: Option<Gpu>,
     updater: Updater,
     /// Media keys over MPRIS, registered when the first video opens.
@@ -345,7 +345,7 @@ pub struct App {
     media_tried: bool,
     /// The update card was closed with Later.
     update_card_closed: bool,
-    /// The GPU, as GL names it, for problem reports.
+    /// The GPU, as Vulkan names it, for problem reports.
     renderer: String,
     /// How video decodes, and why not on the GPU, for problem reports.
     video_decoding: String,
@@ -358,11 +358,10 @@ impl App {
         // Set only here, once per loader.
         let _ = loader.ctx.set(ctx.clone());
         // egui reports the GPU's texture limit only from the first frame on
-        // (2048 until then), so ask GL directly.
-        if let Some(gl) = &creation.gl {
-            use eframe::glow::{self, HasContext};
-            let side = unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE) };
-            loader.max_side.store(side.max(2048) as u32, Relaxed);
+        // (2048 until then), so ask the device directly.
+        if let Some(state) = &creation.wgpu_render_state {
+            let side = state.device.limits().max_texture_dimension_2d;
+            loader.max_side.store(side.max(2048), Relaxed);
         }
         ctx.all_styles_mut(|style| {
             style.spacing.button_padding = vec2(10.0, 6.0);
@@ -372,19 +371,26 @@ impl App {
         });
         // Ctrl with + - 0 would scale the whole interface; Ctrl+0 to 5 rate.
         ctx.options_mut(|options| options.zoom_with_keyboard = false);
-        let renderer = creation.gl.as_ref().map_or("no OpenGL".into(), |gl| {
-            use eframe::glow::{self, HasContext};
-            unsafe { gl.get_parameter_string(glow::RENDERER) }
-        });
-        let mut video_decoding = "CPU (no OpenGL)".to_string();
-        let gpu = creation.gl.clone().and_then(|gl| {
-            Gpu::new(gl)
-                .inspect(|_| video_decoding = "GPU (VA-API)".into())
-                .inspect_err(|error| {
-                    eprintln!("ommata: video decodes on the CPU: {error}");
-                    video_decoding = format!("CPU ({error})");
-                })
-                .ok()
+        let renderer = creation
+            .wgpu_render_state
+            .as_ref()
+            .map_or("no Vulkan".into(), |state| {
+                let info = state.adapter.get_info();
+                format!("{} ({})", info.name, info.driver_info)
+            });
+        let mut video_decoding = "CPU (no Vulkan)".to_string();
+        let gpu = creation.wgpu_render_state.as_ref().and_then(|state| {
+            Gpu::new(
+                state.device.clone(),
+                state.queue.clone(),
+                Some(state.renderer.clone()),
+            )
+            .inspect(|_| video_decoding = "GPU (VA-API)".into())
+            .inspect_err(|error| {
+                eprintln!("ommata: video decodes on the CPU: {error}");
+                video_decoding = format!("CPU ({error})");
+            })
+            .ok()
         });
         let (snap_sender, snap_receiver) = channel();
         let (poster_sender, poster_receiver) = channel();
@@ -3866,12 +3872,12 @@ enum BarAction {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.theme.poll(&ctx);
         self.poll(&ctx);
         if let Some(gpu) = &mut self.gpu {
-            gpu.register(|texture| frame.register_native_glow_texture(texture));
+            gpu.register();
             gpu.collect_garbage();
         }
 

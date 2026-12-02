@@ -20,7 +20,7 @@ mod video;
 mod waveform;
 
 use eframe::egui;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 fn main() -> eframe::Result {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -42,7 +42,7 @@ fn main() -> eframe::Result {
     let loader = app::Loader::new();
     let start = start_path.map(|path| app::resolve_start(&path, &loader));
 
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("ommata")
             .with_title("Ommata")
@@ -52,8 +52,20 @@ fn main() -> eframe::Result {
         multisampling: 0,
         depth_buffer: 0,
         stencil_buffer: 0,
+        renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };
+    // Vulkan on the GPU that decodes video, with what zero-copy video needs.
+    options.wgpu_options.wgpu_setup = eframe::egui_wgpu::WgpuSetupCreateNew {
+        instance_descriptor: wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        },
+        native_adapter_selector: Some(Arc::new(|adapters, _| gpu::pick_adapter(adapters))),
+        device_descriptor: Arc::new(gpu::device_descriptor),
+        ..eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle()
+    }
+    .into();
     eframe::run_native(
         "ommata",
         options,

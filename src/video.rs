@@ -2,14 +2,13 @@
 //! UI thread and a cpal output stream. The decoder sleeps on a condvar whenever
 //! its queues are full, so a paused video costs no CPU.
 
-use crate::gpu::{self, Garbage, Gpu, VaDevice, VaFrame};
+use crate::gpu::{self, Gpu, VaDevice, VaFrame};
 use crate::grain::Grain;
 use crate::lock;
 use crate::readahead::{self, Fill, ReadAhead};
 use crate::subtitle::{StreamDecoder, Subtitles};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
-use eframe::glow;
 use ffmpeg_next as ff;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -117,14 +116,11 @@ struct Drag {
 }
 
 /// A drag-cache entry: CPU pixels, or (GPU path) a decoded surface waiting
-/// for the UI thread, then the GL texture it was converted into.
+/// for the UI thread, then the texture it was converted into.
 enum Cached {
     Cpu(Arc<ColorImage>),
     Pending(VaFrame),
-    Texture {
-        texture: glow::Texture,
-        size: [u32; 2],
-    },
+    Texture(wgpu::Texture),
 }
 
 impl Cached {
@@ -132,7 +128,7 @@ impl Cached {
         match self {
             Self::Cpu(image) => image.pixels.len() * 4,
             Self::Pending(_) => 0,
-            Self::Texture { size, .. } => size[0] as usize * size[1] as usize * 4,
+            Self::Texture(texture) => texture.width() as usize * texture.height() as usize * 4,
         }
     }
 
@@ -142,7 +138,7 @@ impl Cached {
         match self {
             Self::Cpu(image) => Some(Shown::Cpu(image.clone())),
             Self::Pending(_) => None,
-            Self::Texture { texture, size } => Some(Shown::Texture(*texture, *size)),
+            Self::Texture(texture) => Some(Shown::Texture(texture.clone())),
         }
     }
 }
@@ -150,7 +146,7 @@ impl Cached {
 /// A cached frame ready to show.
 enum Shown {
     Cpu(Arc<ColorImage>),
-    Texture(glow::Texture, [u32; 2]),
+    Texture(wgpu::Texture),
 }
 
 /// Frames decoded during active drag, already scaled for display and keyed by
@@ -161,8 +157,6 @@ struct FrameCache {
     bytes: usize,
     /// Entries still holding a decoder surface.
     pending: usize,
-    /// Evicted GL textures, for the UI thread to delete.
-    released: Vec<glow::Texture>,
     /// One frame's duration: a frame covers [pts, pts + frame).
     frame: f64,
 }
@@ -173,7 +167,6 @@ impl Default for FrameCache {
             frames: BTreeMap::new(),
             bytes: 0,
             pending: 0,
-            released: Vec::new(),
             frame: 1.0 / 30.0,
         }
     }
@@ -219,8 +212,7 @@ impl FrameCache {
         self.bytes -= entry.bytes();
         match entry {
             Cached::Pending(_) => self.pending -= 1,
-            Cached::Texture { texture, .. } => self.released.push(texture),
-            Cached::Cpu(_) => {}
+            Cached::Texture(_) | Cached::Cpu(_) => {}
         }
     }
 
@@ -235,23 +227,21 @@ impl FrameCache {
         (self.bytes / self.frames.len().max(1)).max(1)
     }
 
-    /// Convert pending surfaces into GL textures; the surfaces go back to
-    /// the decoder once the GPU has read them.
+    /// Convert pending surfaces into textures; the surfaces go back to the
+    /// decoder once the GPU has read them.
     fn convert_pending(&mut self, gpu: &mut Gpu) -> Result<(), String> {
         for entry in self.frames.values_mut() {
             let Cached::Pending(frame) = entry else {
                 continue;
             };
-            let size = [frame.width, frame.height];
-            let texture = gpu.new_texture(size[0], size[1])?;
-            let Cached::Pending(frame) =
-                std::mem::replace(entry, Cached::Texture { texture, size })
+            let texture = gpu.new_texture(frame.width, frame.height);
+            let Cached::Pending(frame) = std::mem::replace(entry, Cached::Texture(texture.clone()))
             else {
                 continue;
             };
             self.pending -= 1;
             self.bytes += entry.bytes();
-            gpu.convert(frame, texture, size[0], size[1])?;
+            gpu.convert(frame, &texture)?;
         }
         Ok(())
     }
@@ -428,8 +418,6 @@ pub struct Player {
     cpu_texture: Option<TextureHandle>,
     /// What the screen shows: `cpu_texture` or the GPU screen texture.
     shown: Option<egui::TextureId>,
-    /// Where cache textures go when this player lets them go.
-    garbage: Option<Garbage>,
     /// Copy of the last CPU frame shown, for comparing paths in tests.
     #[cfg(test)]
     last_cpu: Option<ColorImage>,
@@ -523,7 +511,6 @@ impl Player {
             error,
             cpu_texture: None,
             shown: None,
-            garbage: gpu.map(Gpu::garbage),
             #[cfg(test)]
             last_cpu: None,
             serial: 0,
@@ -985,15 +972,15 @@ impl Player {
                 }
                 Err(error) => self.gpu_failed(Some(gpu), &error),
             },
-            (Picture::Gpu(_), None) => self.gpu_failed(None, "no GL context"),
+            (Picture::Gpu(_), None) => self.gpu_failed(None, "no GPU device"),
         }
     }
 
     fn show_cached(&mut self, ctx: &egui::Context, pts: f64, shown: Shown, gpu: Option<&mut Gpu>) {
         match (shown, gpu) {
             (Shown::Cpu(image), _) => self.show_cpu(ctx, pts, &image),
-            (Shown::Texture(texture, [width, height]), Some(gpu)) => {
-                gpu.show_texture(texture, width, height);
+            (Shown::Texture(texture), Some(gpu)) => {
+                gpu.show_texture(&texture);
                 self.frame_pts = pts;
                 self.shown = gpu.screen_id();
             }
@@ -1001,19 +988,16 @@ impl Player {
         }
     }
 
-    /// Hand released cache textures to the GPU's garbage and convert surfaces
-    /// the decoder left in the cache, freeing them for further decoding.
+    /// Convert surfaces the decoder left in the cache, freeing them for
+    /// further decoding.
     fn convert_cache(&mut self, mut gpu: Option<&mut Gpu>) {
         let mut cache = lock(&self.shared.cache);
-        if let Some(garbage) = &self.garbage {
-            lock(garbage).append(&mut cache.released);
-        }
         if cache.pending == 0 {
             return;
         }
         let result = match gpu.as_deref_mut() {
             Some(gpu) => cache.convert_pending(gpu),
-            None => Err("no GL context".into()),
+            None => Err("no GPU device".into()),
         };
         drop(cache);
         self.shared.wake.notify_all();
@@ -1068,11 +1052,7 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        if let Some(garbage) = &self.garbage {
-            let mut cache = lock(&self.shared.cache);
-            cache.clear();
-            lock(garbage).append(&mut cache.released);
-        }
+        lock(&self.shared.cache).clear();
         lock(&self.shared.state).quit = true;
         self.shared.closing.store(true, Relaxed);
         self.shared.wake.notify_all();
@@ -2273,17 +2253,17 @@ pub fn to_color_image(frame: &ff::frame::Video) -> ColorImage {
 
 #[cfg(test)]
 mod tests {
-    use crate::gpu::{Gpu, headless};
+    use crate::gpu::{self, Gpu};
     use crate::lock;
     use std::cell::RefCell;
 
     thread_local! {
         /// GPU path for this test thread, with OMMATA_TEST_GPU=1.
-        static GPU: RefCell<Option<(headless::Context, Gpu)>> = const { RefCell::new(None) };
+        static GPU: RefCell<Option<Gpu>> = const { RefCell::new(None) };
     }
 
     fn update(ctx: &eframe::egui::Context, player: &mut super::Player) {
-        GPU.with_borrow_mut(|gpu| player.update(ctx, gpu.as_mut().map(|(_, gpu)| gpu)));
+        GPU.with_borrow_mut(|gpu| player.update(ctx, gpu.as_mut()));
     }
 
     /// Every file in a folder of audio samples opens without video, plays,
@@ -2385,13 +2365,12 @@ mod tests {
         ffmpeg_next::init().unwrap();
         let ctx = eframe::egui::Context::default();
         if std::env::var_os("OMMATA_TEST_GPU").is_some() {
-            let (context, gl) = headless::context();
-            let mut gpu = Gpu::new(gl).expect("GPU video path");
-            gpu.register(|_| eframe::egui::TextureId::User(0));
-            GPU.set(Some((context, gpu)));
+            let (device, queue) = gpu::headless();
+            let mut gpu = Gpu::new(device, queue, None).expect("GPU video path");
+            gpu.register();
+            GPU.set(Some(gpu));
         }
-        let player = GPU
-            .with_borrow(|gpu| super::Player::open(path, &ctx, gpu.as_ref().map(|(_, gpu)| gpu)));
+        let player = GPU.with_borrow(|gpu| super::Player::open(path, &ctx, gpu.as_ref()));
         // A large window on this HiDPI screen, in physical pixels.
         player.set_target(2800, 1600);
         (ctx, player)
@@ -2463,7 +2442,7 @@ mod tests {
         player.set_paused(true);
         player.seek(2.0, true);
         pump(&ctx, &mut player, 1.5);
-        let gpu_frame = GPU.with_borrow(|gpu| gpu.as_ref().map(|(_, gpu)| gpu.read_screen()));
+        let gpu_frame = GPU.with_borrow(|gpu| gpu.as_ref().map(Gpu::read_screen));
         let (pixels, [width, height]) = match gpu_frame {
             Some(frame) => {
                 let screen = eframe::egui::TextureId::User(0);
@@ -2533,7 +2512,7 @@ mod tests {
         player.seek(at, true);
         pump(&ctx, &mut player, 3.0);
         let (pixels, [width, height]) = GPU
-            .with_borrow(|gpu| gpu.as_ref().map(|(_, gpu)| gpu.read_screen()))
+            .with_borrow(|gpu| gpu.as_ref().map(Gpu::read_screen))
             .unwrap_or_else(|| {
                 let image = player.last_cpu.clone().expect("no CPU frame shown");
                 let size = [image.size[0] as u32, image.size[1] as u32];
