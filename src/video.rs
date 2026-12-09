@@ -2518,7 +2518,7 @@ mod tests {
                 let size = [image.size[0] as u32, image.size[1] as u32];
                 (image.as_raw().to_vec(), size)
             });
-        // The video shader draws the frame's top row first, so the rows GL
+        // The video shader draws the frame's top row first, so the rows the GPU
         // reads back are already top-down.
         let image = image::RgbaImage::from_raw(width, height, pixels).unwrap();
         image.save(dir.join("hdr.png")).unwrap();

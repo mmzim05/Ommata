@@ -196,7 +196,7 @@ pub fn feature_url() -> String {
 }
 
 /// What a problem report says about the system: distro, desktop, the GPU as
-/// GL names it, and how video decodes.
+/// Vulkan names it, and how video decodes.
 pub fn system_details(renderer: &str, video: &str) -> String {
     let desktop = [
         std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),

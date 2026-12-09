@@ -39,7 +39,7 @@ fn main() -> eframe::Result {
     }
     ffmpeg_next::util::log::set_level(ffmpeg_next::util::log::Level::Error);
 
-    // Start decoding the first image before the window and GL context exist.
+    // Start decoding the first image before the window and Vulkan device exist.
     let loader = app::Loader::new();
     let start = start_path.map(|path| app::resolve_start(&path, &loader));
 
