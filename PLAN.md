@@ -115,6 +115,28 @@ before the next file; how to start and stop the slideshow (key, button);
 whether Random may repeat a file before every file has played; which date
 Sequential sorts by (capture date from EXIF, or file modified time).
 
+### Signed releases (planned, not started; #15)
+
+Every release file is signed, so a corrupted or tampered download is
+detected instead of installed.
+
+- Each release publishes the AppImage, its `.zsync` file and a checksum
+  file (`SHA256SUMS`), plus a detached signature of the checksum file made
+  with a release key.
+- The public key is kept in the repo and shown in the README, with the
+  commands to check a download by hand.
+- The in-app updater checks the signature and the checksum of the
+  downloaded AppImage before it replaces the running one, and refuses to
+  install on a mismatch (today it only checks that the new file starts and
+  reports the expected version).
+- The AppImage itself can also embed a signature for AppImage tools that
+  verify it.
+
+Still to decide: the signing tool (minisign, GPG or Sigstore), where the
+private key lives (a CI secret on the tag build or the maintainer's
+machine), how a key is rotated, and whether the `PKGBUILD` checks the same
+signature.
+
 ## Open questions
 
 - GStreamer vs. libmpv for playback: GStreamer integrates cleanly with GTK4;
