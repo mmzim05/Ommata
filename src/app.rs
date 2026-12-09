@@ -337,7 +337,8 @@ pub struct App {
     wave: Option<(PathBuf, Arc<Waveform>)>,
     /// Seek-bar columns, cached by (columns, smoothing, levels decoded so far).
     wave_cache: Option<((usize, u32, usize), Vec<f32>)>,
-    /// When the finished waveform started sweeping in from the left.
+    /// When a waveform loaded from the cache started sweeping in from the
+    /// left; one being scanned shows as it grows instead.
     wave_reveal: Option<Instant>,
     /// The font egui's subtitle family holds.
     subtitle_font: SubtitleFont,
@@ -852,8 +853,8 @@ impl App {
 
     fn wave_columns(&mut self, columns: usize, duration: f64) -> Option<&[f32]> {
         let (_, waveform) = self.wave.as_ref()?;
-        // Only a finished waveform shows, so it never changes shape.
-        if waveform.none.load(Relaxed) || !waveform.done.load(Relaxed) {
+        // A waveform being scanned shows the parts scanned so far.
+        if waveform.none.load(Relaxed) || waveform.len() == 0 {
             return None;
         }
         let smooth = self.settings.wave_smooth;
@@ -3079,10 +3080,23 @@ impl App {
         let timeline_width = (width - 24.0 - others).max(40.0);
         let step = wave_step(ctx.pixels_per_point());
         let columns = ((timeline_width - 12.0) / step).max(1.0) as usize;
+        let scanning = self
+            .wave
+            .as_ref()
+            .is_some_and(|(_, waveform)| !waveform.done.load(Relaxed));
         let levels = self.wave_columns(columns, duration).map(<[f32]>::to_vec);
-        // The finished waveform sweeps in from the left, easing out.
+        // A waveform from the cache sweeps in from the left, easing out; one
+        // still being scanned is drawn as it grows, with no sweep.
         let levels = levels.map(|mut levels| {
-            let started = *self.wave_reveal.get_or_insert_with(Instant::now);
+            let started = *self.wave_reveal.get_or_insert_with(|| {
+                let reveal = Duration::from_secs_f32(WAVE_REVEAL_SECS);
+                let now = Instant::now();
+                if scanning {
+                    now.checked_sub(reveal).unwrap_or(now)
+                } else {
+                    now
+                }
+            });
             let progress = (started.elapsed().as_secs_f32() / WAVE_REVEAL_SECS).min(1.0);
             if progress < 1.0 {
                 let eased = 1.0 - (1.0 - progress).powi(2);
@@ -5471,7 +5485,7 @@ const BAR_MARGIN: f32 = 10.0;
 /// Space kept above and below subtitles moved into a letterbox bar.
 const BAR_PADDING: f32 = 6.0;
 
-/// How long a finished waveform takes to sweep across the seek bar.
+/// How long a waveform from the cache takes to sweep across the seek bar.
 const WAVE_REVEAL_SECS: f32 = 1.2;
 
 /// The side of an icon button.

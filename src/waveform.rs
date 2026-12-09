@@ -1,6 +1,6 @@
 //! Audio loudness overview for the seek bar. Background threads decode only
-//! the audio stream into fixed-length RMS buckets; the waveform shows once
-//! they are done, so it never changes shape while it loads. A long file is
+//! the audio stream into fixed-length RMS buckets; the seek bar draws each
+//! part as soon as it is scanned. A long file is
 //! split into stretches scanned side by side, one per core, so a film's
 //! waveform takes seconds rather than most of a minute. On a network share,
 //! where reading the whole file would take minutes, a long file gets a rough
@@ -95,8 +95,16 @@ impl Waveform {
 
     /// `columns` values in 0..=1 spanning `duration`: the loudest bucket per
     /// column, smoothed with a moving average, normalized to the loudest column.
+    /// While a network file is sampled, the rough waveform stands in.
     pub fn columns(&self, columns: usize, duration: f64, smooth: f32) -> Vec<f32> {
-        let levels = lock(&self.levels);
+        let full = lock(&self.levels);
+        let rough;
+        let levels = if full.is_empty() {
+            rough = lock(&self.rough);
+            &rough
+        } else {
+            &full
+        };
         let total = ((duration / BUCKET_SECS).ceil() as usize).max(1);
         let loudest = |levels: &[f32], first: usize, last: usize| {
             levels
@@ -107,7 +115,7 @@ impl Waveform {
             .map(|column| {
                 let first = column * total / columns;
                 let last = ((column + 1) * total / columns).max(first + 1);
-                loudest(&levels, first, last)
+                loudest(levels, first, last)
             })
             .collect();
         let radius = (smooth * smooth * columns as f32 * 0.08).round() as usize;
