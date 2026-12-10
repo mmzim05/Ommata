@@ -435,7 +435,12 @@ fn save_dng(src: &Path, dst: &Path, edit: &Edit) -> Result<(), String> {
         return Err("RAW files from this camera can't be saved as DNG yet".into());
     }
     let metadata = decoder.raw_metadata(&source, &params).map_err(text)?;
-    let camera = Turn::from_exif(metadata.exif.orientation.unwrap_or(raw.orientation.to_u16()));
+    let camera = Turn::from_exif(
+        metadata
+            .exif
+            .orientation
+            .unwrap_or(raw.orientation.to_u16()),
+    );
     let turn = camera.then(Turn {
         turns: edit.turns,
         flip: edit.flip,
@@ -491,7 +496,9 @@ fn save_dng(src: &Path, dst: &Path, edit: &Edit) -> Result<(), String> {
     let preview = DynamicImage::ImageRgb8(preview.into_rgb8());
     let mut jpeg = Vec::new();
     preview
-        .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 92))
+        .write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(
+            &mut jpeg, 92,
+        ))
         .map_err(text)?;
 
     let file = std::fs::File::create(dst).map_err(text)?;
@@ -521,25 +528,37 @@ fn save_dng(src: &Path, dst: &Path, edit: &Edit) -> Result<(), String> {
     ifd.add_tag(TiffCommonTag::Compression, CompressionMethod::ModernJPEG);
     ifd.add_tag(TiffCommonTag::BitsPerSample, [8_u16, 8, 8]);
     ifd.add_tag(TiffCommonTag::SampleFormat, [1_u16, 1, 1]);
-    ifd.add_tag(TiffCommonTag::PhotometricInt, PhotometricInterpretation::YCbCr);
+    ifd.add_tag(
+        TiffCommonTag::PhotometricInt,
+        PhotometricInterpretation::YCbCr,
+    );
     ifd.add_tag(TiffCommonTag::RowsPerStrip, Value::long(preview.height()));
     ifd.add_tag(TiffCommonTag::SamplesPerPixel, 3_u16);
     ifd.add_tag(DngTag::PreviewColorSpace, PreviewColorSpace::SRgb);
     ifd.add_value(TiffCommonTag::StripOffsets, Value::Long(vec![offset]));
-    ifd.add_tag(TiffCommonTag::StripByteCounts, Value::Long(vec![jpeg.len() as u32]));
+    ifd.add_tag(
+        TiffCommonTag::StripByteCounts,
+        Value::Long(vec![jpeg.len() as u32]),
+    );
     full.finalize().map_err(text)?;
     dng.thumbnail(&shrink(preview, 512)).map_err(text)?;
     dng.load_base_tags(&raw).map_err(text)?;
     dng.load_metadata(&metadata).map_err(text)?;
-    dng.root_ifd_mut().add_tag(ExifTag::Orientation, turn.exif());
-    if let Some(tags) = decoder.ifd(WellKnownIFD::VirtualDngRootTags).map_err(text)? {
+    dng.root_ifd_mut()
+        .add_tag(ExifTag::Orientation, turn.exif());
+    if let Some(tags) = decoder
+        .ifd(WellKnownIFD::VirtualDngRootTags)
+        .map_err(text)?
+    {
         dng.root_ifd_mut().copy(tags.value_iter());
     }
     if let Some(xmp) = decoder.xpacket(&source, &params).map_err(text)? {
         dng.xpacket(&xmp).map_err(text)?;
     }
-    dng.root_ifd_mut()
-        .add_tag(TiffCommonTag::Software, format!("Ommata {}", env!("CARGO_PKG_VERSION")));
+    dng.root_ifd_mut().add_tag(
+        TiffCommonTag::Software,
+        format!("Ommata {}", env!("CARGO_PKG_VERSION")),
+    );
     // Maker notes are copied only when the camera marks them safe to move.
     let safe = decoder
         .ifd(WellKnownIFD::VirtualDngRootTags)
@@ -718,7 +737,11 @@ mod turn_tests {
                 for flip in [false, true] {
                     let (first, next) = (Turn::from_exif(code), Turn { turns, flip });
                     let expect = turned(turned(grid(), first), next);
-                    assert_eq!(turned(grid(), first.then(next)), expect, "{code} {turns} {flip}");
+                    assert_eq!(
+                        turned(grid(), first.then(next)),
+                        expect,
+                        "{code} {turns} {flip}"
+                    );
                 }
             }
         }

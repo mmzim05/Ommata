@@ -11,14 +11,15 @@ mod picture;
 mod preview;
 mod readahead;
 mod settings;
-mod subtitle;
 mod sidecar;
+mod subtitle;
 mod tags;
 mod theme;
 mod trim;
 mod update;
 mod video;
 mod waveform;
+mod widgets;
 
 use eframe::egui;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

@@ -2,9 +2,9 @@
 //! swatches, the tag bar, Edit tags and the folder filter. The data lives in XMP
 //! sidecars (see `sidecar`); `app` owns loading and saving it.
 
-use crate::app::{Icon, focus_ring, hand, icon_button, paint_icon};
 use crate::sidecar::{self, Meta};
 use crate::theme::{Palette, lerp};
+use crate::widgets::{Icon, focus_ring, hand, icon_button, paint_icon};
 use eframe::egui::{self, Color32, Mesh, Pos2, Sense, Shape, Stroke, pos2, vec2};
 use std::collections::BTreeSet;
 use std::f32::consts::{FRAC_PI_2, PI};

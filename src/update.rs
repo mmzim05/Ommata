@@ -74,7 +74,8 @@ impl Updater {
                 return;
             };
             remember(&latest);
-            let offered = matches!(thread.state(), State::Available(old) if is_newer(&latest, &old));
+            let offered =
+                matches!(thread.state(), State::Available(old) if is_newer(&latest, &old));
             if offered {
                 thread.set(State::Available(latest));
             }
@@ -237,7 +238,9 @@ fn encode(text: &str) -> String {
 fn check_mark() -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))?;
+        .or_else(|| {
+            std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state"))
+        })?;
     Some(dir.join("ommata/update-check"))
 }
 
