@@ -1,4 +1,5 @@
 mod app;
+mod bitmap;
 mod desktop;
 mod fonts;
 mod gpu;
@@ -10,6 +11,7 @@ mod media;
 mod picture;
 mod preview;
 mod readahead;
+mod screen;
 mod settings;
 mod sidecar;
 mod subtitle;
@@ -17,7 +19,9 @@ mod tags;
 mod theme;
 mod trim;
 mod update;
+mod vaapi;
 mod video;
+mod waker;
 mod waveform;
 mod widgets;
 

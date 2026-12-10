@@ -1,13 +1,14 @@
 //! Still images: background decode with EXIF orientation applied, plus
 //! non-destructive rotate/flip/crop that is only baked into pixels on save.
 
-use eframe::egui::{Color32, ColorImage, Pos2, Rect, pos2};
+use crate::bitmap::Bitmap;
+use eframe::egui::{Pos2, Rect, pos2};
 use image::{DynamicImage, ImageDecoder, ImageReader};
 use std::path::Path;
 
 /// A still image decoded for display.
 pub struct Decoded {
-    pub image: ColorImage,
+    pub image: Bitmap,
     /// Pixel size of the oriented original (`image` may be downscaled).
     pub size: [usize; 2],
 }
@@ -157,7 +158,7 @@ pub fn decode(path: &Path, max_side: u32) -> Result<Decoded, String> {
     // Over the GPU's texture limit: scale down to fit.
     let picture = shrink(picture, max_side);
     Ok(Decoded {
-        image: to_color_image(picture),
+        image: to_bitmap(picture),
         size,
     })
 }
@@ -187,13 +188,14 @@ fn shrink(picture: DynamicImage, max_side: u32) -> DynamicImage {
 
 /// Convert for upload in one pass spread over all cores (opaque RGB, the JPEG
 /// and RAW case, needs no premultiply); other layouts go through RGBA.
-fn to_color_image(picture: DynamicImage) -> ColorImage {
+fn to_bitmap(picture: DynamicImage) -> Bitmap {
     let (width, height) = (picture.width() as usize, picture.height() as usize);
     let DynamicImage::ImageRgb8(rgb) = picture else {
         let rgba = picture.into_rgba8();
-        return ColorImage::from_rgba_unmultiplied([width, height], &rgba);
+        let pixels = rgba.as_raw().as_chunks::<4>().0.to_vec();
+        return Bitmap::from_unmultiplied([width, height], pixels);
     };
-    let mut pixels = vec![Color32::BLACK; width * height];
+    let mut pixels = vec![[0, 0, 0, 255]; width * height];
     let threads = std::thread::available_parallelism().map_or(4, |count| count.get());
     let rows = height.div_ceil(threads).max(1);
     std::thread::scope(|scope| {
@@ -203,12 +205,12 @@ fn to_color_image(picture: DynamicImage) -> ColorImage {
         {
             scope.spawn(move || {
                 for (pixel, rgb) in dst.iter_mut().zip(src.as_chunks::<3>().0) {
-                    *pixel = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                    *pixel = [rgb[0], rgb[1], rgb[2], 255];
                 }
             });
         }
     });
-    ColorImage::new([width, height], pixels)
+    Bitmap::new([width, height], pixels)
 }
 
 /// File-manager thumbnail: `size` px on the long side, written as PNG. RAW

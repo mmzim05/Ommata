@@ -2,14 +2,16 @@
 //! UI thread and a cpal output stream. The decoder sleeps on a condvar whenever
 //! its queues are full, so a paused video costs no CPU.
 
-use crate::gpu::{self, Gpu, VaDevice, VaFrame};
+use crate::bitmap::Bitmap;
 use crate::grain::Grain;
 use crate::lock;
 use crate::readahead::{self, Fill, ReadAhead};
 use crate::subtitle::{StreamDecoder, Subtitles};
+use crate::vaapi::{self, VaDevice, VaFrame};
+use crate::waker::Waker;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 use ffmpeg_next as ff;
+use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -48,14 +50,14 @@ pub struct Info {
 /// Pixels of a decoded frame: in system memory, or still in a VA-API
 /// surface that the UI thread draws straight from.
 enum Picture {
-    Cpu(Arc<ColorImage>),
+    Cpu(Arc<Bitmap>),
     Gpu(VaFrame),
 }
 
 impl Picture {
     fn bytes(&self) -> usize {
         match self {
-            Self::Cpu(image) => image.pixels.len() * 4,
+            Self::Cpu(image) => image.bytes(),
             Self::Gpu(frame) => frame.bytes(),
         }
     }
@@ -118,17 +120,17 @@ struct Drag {
 /// A drag-cache entry: CPU pixels, or (GPU path) a decoded surface waiting
 /// for the UI thread, then the texture it was converted into.
 enum Cached {
-    Cpu(Arc<ColorImage>),
+    Cpu(Arc<Bitmap>),
     Pending(VaFrame),
-    Texture(wgpu::Texture),
+    Texture(Texture, usize),
 }
 
 impl Cached {
     fn bytes(&self) -> usize {
         match self {
-            Self::Cpu(image) => image.pixels.len() * 4,
+            Self::Cpu(image) => image.bytes(),
             Self::Pending(_) => 0,
-            Self::Texture(texture) => texture.width() as usize * texture.height() as usize * 4,
+            Self::Texture(_, bytes) => *bytes,
         }
     }
 
@@ -138,15 +140,38 @@ impl Cached {
         match self {
             Self::Cpu(image) => Some(Shown::Cpu(image.clone())),
             Self::Pending(_) => None,
-            Self::Texture(texture) => Some(Shown::Texture(texture.clone())),
+            Self::Texture(texture, _) => Some(Shown::Texture(texture.clone())),
         }
     }
 }
 
 /// A cached frame ready to show.
 enum Shown {
-    Cpu(Arc<ColorImage>),
-    Texture(wgpu::Texture),
+    Cpu(Arc<Bitmap>),
+    Texture(Texture),
+}
+
+/// A texture a `Screen` made for one cached frame. The player only stores
+/// it and hands it back; the screen knows what is inside.
+pub type Texture = Arc<dyn Any + Send + Sync>;
+
+/// Where a player's frames are drawn: implemented by whatever owns the
+/// window and the graphics device, so decoding needs neither.
+pub trait Screen {
+    /// Draw a picture from system memory.
+    fn show_image(&mut self, image: &Bitmap);
+    /// Draw a decoded surface straight from the GPU. An error means the GPU
+    /// path cannot be used for this file.
+    fn show_surface(&mut self, frame: VaFrame) -> Result<(), String>;
+    /// Draw a texture made by `new_texture` and filled by `convert`.
+    fn show_texture(&mut self, texture: &Texture);
+    /// An empty texture of `width`×`height` for `convert` to fill, and the
+    /// bytes it takes. An error means there is no GPU to make one on.
+    fn new_texture(&mut self, width: u32, height: u32) -> Result<(Texture, usize), String>;
+    /// Convert `frame` to RGB into `target`, then free the surface.
+    fn convert(&mut self, frame: VaFrame, target: &Texture) -> Result<(), String>;
+    /// The GPU path failed: stop offering it.
+    fn gpu_failed(&mut self);
 }
 
 /// Frames decoded during active drag, already scaled for display and keyed by
@@ -212,7 +237,7 @@ impl FrameCache {
         self.bytes -= entry.bytes();
         match entry {
             Cached::Pending(_) => self.pending -= 1,
-            Cached::Texture(_) | Cached::Cpu(_) => {}
+            Cached::Texture(..) | Cached::Cpu(_) => {}
         }
     }
 
@@ -229,19 +254,20 @@ impl FrameCache {
 
     /// Convert pending surfaces into textures; the surfaces go back to the
     /// decoder once the GPU has read them.
-    fn convert_pending(&mut self, gpu: &mut Gpu) -> Result<(), String> {
+    fn convert_pending(&mut self, screen: &mut dyn Screen) -> Result<(), String> {
         for entry in self.frames.values_mut() {
             let Cached::Pending(frame) = entry else {
                 continue;
             };
-            let texture = gpu.new_texture(frame.width, frame.height);
-            let Cached::Pending(frame) = std::mem::replace(entry, Cached::Texture(texture.clone()))
+            let (texture, bytes) = screen.new_texture(frame.width, frame.height)?;
+            let Cached::Pending(frame) =
+                std::mem::replace(entry, Cached::Texture(texture.clone(), bytes))
             else {
                 continue;
             };
             self.pending -= 1;
-            self.bytes += entry.bytes();
-            gpu.convert(frame, &texture)?;
+            self.bytes += bytes;
+            screen.convert(frame, &texture)?;
         }
         Ok(())
     }
@@ -414,13 +440,11 @@ pub struct Player {
     stream: Option<cpal::Stream>,
     pub info: Option<Arc<Info>>,
     pub error: Option<String>,
-    /// Texture for frames decoded on the CPU.
-    cpu_texture: Option<TextureHandle>,
-    /// What the screen shows: `cpu_texture` or the GPU screen texture.
-    shown: Option<egui::TextureId>,
+    /// A frame has been drawn on the screen.
+    shown: bool,
     /// Copy of the last CPU frame shown, for comparing paths in tests.
     #[cfg(test)]
-    last_cpu: Option<ColorImage>,
+    last_cpu: Option<Bitmap>,
     serial: u64,
     pub position: f64,
     pub paused: bool,
@@ -453,11 +477,10 @@ pub struct Player {
 }
 
 impl Player {
-    /// Open `path` and start decoding; `ctx` repaints as frames arrive.
-    /// With `gpu`, frames decode on the GPU and stay there.
-    pub fn open(path: PathBuf, ctx: &egui::Context, gpu: Option<&Gpu>) -> Self {
+    /// Open `path` and start decoding; `waker` is called as frames arrive.
+    /// With `use_gpu`, frames decode on the GPU and stay there.
+    pub fn open(path: PathBuf, waker: &Waker, use_gpu: bool) -> Self {
         let path_for_preview = path.clone();
-        let use_gpu = gpu.is_some();
         let shared = Arc::new(Shared {
             state: Mutex::new(State::default()),
             wake: Condvar::new(),
@@ -474,11 +497,11 @@ impl Player {
             playhead: AtomicU64::new(0),
             sought: AtomicBool::new(true),
         });
-        let (thread_shared, thread_ctx) = (shared.clone(), ctx.clone());
+        let (thread_shared, thread_waker) = (shared.clone(), waker.clone());
         let thread = std::thread::Builder::new()
             .name("decode".into())
             .spawn(move || {
-                if let Err(error) = decode(&path, &thread_shared, &thread_ctx, use_gpu) {
+                if let Err(error) = decode(&path, &thread_shared, &thread_waker, use_gpu) {
                     eprintln!("ommata: decode {}: {error}", path.display());
                     let mut state = lock(&thread_shared.state);
                     if state.info.is_none() {
@@ -486,7 +509,7 @@ impl Player {
                     }
                     state.eof = true;
                 }
-                thread_ctx.request_repaint();
+                thread_waker.wake();
             });
         // Find a letterbox's bars on the side; a network share is spared
         // the extra reads.
@@ -509,8 +532,7 @@ impl Player {
             stream: None,
             info: None,
             error,
-            cpu_texture: None,
-            shown: None,
+            shown: false,
             #[cfg(test)]
             last_cpu: None,
             serial: 0,
@@ -582,18 +604,18 @@ impl Player {
 
     /// Hover thumbnail (nearest earlier keyframe) for `time`. The preview
     /// decoder starts on first use.
-    pub fn preview_at(&mut self, time: f64, ctx: &egui::Context) -> Option<&TextureHandle> {
+    pub fn preview_at(&mut self, time: f64, waker: &Waker) -> Option<crate::preview::Thumb> {
         if !self.has_video() {
             return None;
         }
         let path = &self.path;
         self.preview
-            .get_or_insert_with(|| crate::preview::Preview::spawn(path.clone(), ctx.clone()))
-            .at(time, ctx)
+            .get_or_insert_with(|| crate::preview::Preview::spawn(path.clone(), waker.clone()))
+            .at(time)
     }
 
-    /// The frame on screen, once one has been decoded.
-    pub fn texture(&self) -> Option<egui::TextureId> {
+    /// Whether a frame has been drawn yet.
+    pub fn has_frame(&self) -> bool {
         self.shown
     }
 
@@ -650,7 +672,7 @@ impl Player {
     /// never runs ahead of the picture. Audio alone, and a drag along the
     /// bar, show the playback position.
     pub fn shown_time(&self) -> f64 {
-        if self.has_video() && !self.scrubbing && self.shown.is_some() {
+        if self.has_video() && !self.scrubbing && self.shown {
             self.frame_pts
         } else {
             self.position
@@ -774,9 +796,9 @@ impl Player {
         state.eof && state.frames.iter().all(|frame| frame.serial != self.serial)
     }
 
-    /// Advance playback; returns how long until the next frame is due. Pass
-    /// the `gpu` the player was opened with, on the thread owning its context.
-    pub fn update(&mut self, ctx: &egui::Context, mut gpu: Option<&mut Gpu>) -> Option<Duration> {
+    /// Advance playback and draw on `screen`; returns how long until the next
+    /// frame is due.
+    pub fn update(&mut self, screen: &mut dyn Screen) -> Option<Duration> {
         if self.info.is_none() && self.error.is_none() {
             match lock(&self.shared.state).info.take() {
                 Some(Ok(info)) => {
@@ -792,13 +814,13 @@ impl Player {
         }
         let volume = if self.muted { 0.0 } else { self.volume };
         self.shared.audio.volume.store(volume.to_bits(), Relaxed);
-        self.convert_cache(gpu.as_deref_mut());
+        self.convert_cache(screen);
 
         if self.info.is_some() && !self.has_video() {
             return self.update_audio();
         }
         if self.scrubbing {
-            return self.update_drag(ctx, gpu);
+            return self.update_drag(screen);
         }
 
         // Audio is the master clock whenever it's flowing.
@@ -859,7 +881,7 @@ impl Player {
                 self.position = frame.pts;
                 self.set_clock(frame.pts);
             }
-            self.show_picture(ctx, frame.pts, frame.picture, gpu);
+            self.show_picture(screen, frame.pts, frame.picture);
         }
         if !self.paused && !synced {
             self.position = self.clock().min(self.duration());
@@ -936,83 +958,60 @@ impl Player {
         Some(Duration::from_millis(33))
     }
 
-    fn show_cpu(&mut self, ctx: &egui::Context, pts: f64, image: &ColorImage) {
+    fn show_cpu(&mut self, screen: &mut dyn Screen, pts: f64, image: &Bitmap) {
         self.frame_pts = pts;
         #[cfg(test)]
         {
             self.last_cpu = Some(image.clone());
         }
-        let image = image.clone();
-        let texture = match &mut self.cpu_texture {
-            Some(texture) => {
-                texture.set(image, TextureOptions::LINEAR);
-                texture
-            }
-            None => {
-                self.cpu_texture
-                    .insert(ctx.load_texture("video", image, TextureOptions::LINEAR))
-            }
-        };
-        self.shown = Some(texture.id());
+        screen.show_image(image);
+        self.shown = true;
     }
 
-    fn show_picture(
-        &mut self,
-        ctx: &egui::Context,
-        pts: f64,
-        picture: Picture,
-        gpu: Option<&mut Gpu>,
-    ) {
-        match (picture, gpu) {
-            (Picture::Cpu(image), _) => self.show_cpu(ctx, pts, &image),
-            (Picture::Gpu(frame), Some(gpu)) => match gpu.show_frame(frame) {
+    fn show_picture(&mut self, screen: &mut dyn Screen, pts: f64, picture: Picture) {
+        match picture {
+            Picture::Cpu(image) => self.show_cpu(screen, pts, &image),
+            Picture::Gpu(frame) => match screen.show_surface(frame) {
                 Ok(()) => {
                     self.frame_pts = pts;
-                    self.shown = gpu.screen_id();
+                    self.shown = true;
                 }
-                Err(error) => self.gpu_failed(Some(gpu), &error),
+                Err(error) => self.gpu_failed(screen, &error),
             },
-            (Picture::Gpu(_), None) => self.gpu_failed(None, "no GPU device"),
         }
     }
 
-    fn show_cached(&mut self, ctx: &egui::Context, pts: f64, shown: Shown, gpu: Option<&mut Gpu>) {
-        match (shown, gpu) {
-            (Shown::Cpu(image), _) => self.show_cpu(ctx, pts, &image),
-            (Shown::Texture(texture), Some(gpu)) => {
-                gpu.show_texture(&texture);
+    fn show_cached(&mut self, screen: &mut dyn Screen, pts: f64, shown: Shown) {
+        match shown {
+            Shown::Cpu(image) => self.show_cpu(screen, pts, &image),
+            Shown::Texture(texture) => {
+                screen.show_texture(&texture);
                 self.frame_pts = pts;
-                self.shown = gpu.screen_id();
+                self.shown = true;
             }
-            (Shown::Texture(..), None) => {}
         }
     }
 
     /// Convert surfaces the decoder left in the cache, freeing them for
     /// further decoding.
-    fn convert_cache(&mut self, mut gpu: Option<&mut Gpu>) {
+    fn convert_cache(&mut self, screen: &mut dyn Screen) {
         let mut cache = lock(&self.shared.cache);
         if cache.pending == 0 {
             return;
         }
-        let result = match gpu.as_deref_mut() {
-            Some(gpu) => cache.convert_pending(gpu),
-            None => Err("no GPU device".into()),
-        };
+        let result = cache.convert_pending(screen);
         drop(cache);
         self.shared.wake.notify_all();
         if let Err(error) = result {
-            self.gpu_failed(gpu, &error);
+            self.gpu_failed(screen, &error);
         }
     }
 
     /// Give up on the GPU path for this file: the decoder switches to copying
     /// frames into system memory and the current position is decoded again.
-    fn gpu_failed(&mut self, gpu: Option<&mut Gpu>, error: &str) {
+    fn gpu_failed(&mut self, screen: &mut dyn Screen, error: &str) {
         eprintln!("ommata: GPU video path failed, using the CPU: {error}");
-        if let Some(gpu) = gpu {
-            gpu.failed = true;
-        }
+        screen.gpu_failed();
         self.shared.cpu_only.store(true, Relaxed);
         lock(&self.shared.cache).clear();
         if self.scrubbing {
@@ -1027,13 +1026,13 @@ impl Player {
     /// the pointer moves, cached frames on the way to it show too; once it
     /// rests the screen holds until the exact frame is decoded, so catching up
     /// through a long GOP never plays out on screen.
-    fn update_drag(&mut self, ctx: &egui::Context, gpu: Option<&mut Gpu>) -> Option<Duration> {
+    fn update_drag(&mut self, screen: &mut dyn Screen) -> Option<Duration> {
         let at_end = lock(&self.shared.state).eof;
         let moving = self.scrub_moved.elapsed() < DRAG_SETTLE;
         let cache = lock(&self.shared.cache);
         let best = cache.best(self.scrub_time);
         let best_exact = cache.covers(self.scrub_time, best.as_ref().map(|(pts, _)| *pts));
-        let next = if best_exact || at_end || self.shown.is_none() {
+        let next = if best_exact || at_end || !self.shown {
             best
         } else if moving {
             cache.toward(self.frame_pts, self.scrub_time)
@@ -1044,7 +1043,7 @@ impl Player {
         if let Some((pts, shown)) = next
             && pts != self.frame_pts
         {
-            self.show_cached(ctx, pts, shown, gpu);
+            self.show_cached(screen, pts, shown);
         }
         (!best_exact && !at_end).then_some(Duration::from_millis(4))
     }
@@ -1250,7 +1249,7 @@ fn drag_size(width: u32, height: u32) -> (u32, u32) {
 fn decode(
     path: &std::path::Path,
     shared: &Arc<Shared>,
-    ctx: &egui::Context,
+    waker: &Waker,
     use_gpu: bool,
 ) -> Result<(), ff::Error> {
     let mut input = open_input(path, shared)?;
@@ -1264,7 +1263,7 @@ fn decode(
     };
 
     let Some(video_index) = video_stream(&input).map(|stream| stream.index()) else {
-        return decode_audio(path, input, start_offset, duration, shared, ctx);
+        return decode_audio(path, input, start_offset, duration, shared, waker);
     };
     let video_stream = input.stream(video_index).ok_or(ff::Error::StreamNotFound)?;
     let video_time_base = f64::from(video_stream.time_base());
@@ -1279,7 +1278,7 @@ fn decode(
     let mut video_codec = ff::codec::Context::from_parameters(video_stream.parameters())?;
     let video_codec_id = video_codec.id();
     let hardware = use_gpu
-        .then(|| gpu::decoder(video_codec.id()))
+        .then(|| vaapi::decoder(video_codec.id()))
         .flatten()
         .and_then(|codec| Some((VaDevice::open()?, codec)))
         .filter(|(device, _)| device.decodes(&video_stream.parameters()));
@@ -1315,7 +1314,7 @@ fn decode(
         .subtitles
         .set_tracks(crate::subtitle::tracks(&input, path), video_size);
     lock(&shared.state).info = Some(Ok(info));
-    ctx.request_repaint();
+    waker.wake();
     let mut subtitle_decoder: Option<StreamDecoder> = None;
 
     // The main decoder's frame threads need a dozen packets before the first
@@ -1343,7 +1342,7 @@ fn decode(
                 still: true,
             },
         );
-        ctx.request_repaint();
+        waker.wake();
     }
     seek_to(&mut input, 0.0, start_offset);
 
@@ -1413,7 +1412,7 @@ fn decode(
                 if pointer.active {
                     if lock(&shared.cache).pending >= MAX_PENDING {
                         // Wait for the UI to convert surfaces it holds.
-                        ctx.request_repaint();
+                        waker.wake();
                         state = shared
                             .wake
                             .wait_timeout(state, Duration::from_millis(10))
@@ -1606,12 +1605,12 @@ fn decode(
             // Surfaces go to the UI as they are, unless the GPU path failed:
             // then they are copied into system memory and scaled on the CPU.
             let surface_display = va_display
-                .filter(|_| gpu::is_hardware(&video_frame) && !shared.cpu_only.load(Relaxed));
-            if surface_display.is_none() && gpu::is_hardware(&video_frame) {
+                .filter(|_| vaapi::is_hardware(&video_frame) && !shared.cpu_only.load(Relaxed));
+            if surface_display.is_none() && vaapi::is_hardware(&video_frame) {
                 // The decoder exports film grain instead of applying it;
                 // add it to the copy in system memory.
                 let grain = Grain::of(&video_frame);
-                if !gpu::download(&video_frame, &mut downloaded) {
+                if !vaapi::download(&video_frame, &mut downloaded) {
                     continue;
                 }
                 std::mem::swap(&mut video_frame, &mut downloaded);
@@ -1637,13 +1636,13 @@ fn decode(
                 let entry = if surface_display.is_some() {
                     take_surface(cache_width, cache_height).map(Cached::Pending)
                 } else if scaler.run(&video_frame, &mut rgba, cache_width, cache_height) {
-                    Some(Cached::Cpu(Arc::new(to_color_image(&rgba))))
+                    Some(Cached::Cpu(Arc::new(to_bitmap(&rgba))))
                 } else {
                     None
                 };
                 if let Some(entry) = entry {
                     lock(&shared.cache).insert(pts, entry, goal);
-                    ctx.request_repaint();
+                    waker.wake();
                 }
                 continue;
             }
@@ -1653,7 +1652,7 @@ fn decode(
             let picture = if surface_display.is_some() {
                 take_surface(width, height).map(Picture::Gpu)
             } else if scaler.run(&video_frame, &mut rgba, width, height) {
-                Some(Picture::Cpu(Arc::new(to_color_image(&rgba))))
+                Some(Picture::Cpu(Arc::new(to_bitmap(&rgba))))
             } else {
                 None
             };
@@ -1676,7 +1675,7 @@ fn decode(
 
         if packet.is_none() {
             lock(&shared.state).eof = true;
-            ctx.request_repaint();
+            waker.wake();
         }
     }
 }
@@ -1690,7 +1689,7 @@ fn decode_audio(
     start_offset: f64,
     duration: f64,
     shared: &Arc<Shared>,
-    ctx: &egui::Context,
+    waker: &Waker,
 ) -> Result<(), ff::Error> {
     let mut audio = AudioTrack::open(&input).ok_or(ff::Error::StreamNotFound)?;
     let info = Arc::new(Info {
@@ -1702,12 +1701,12 @@ fn decode_audio(
         byte_rate: 0.0,
     });
     lock(&shared.state).info = Some(Ok(info));
-    ctx.request_repaint();
+    waker.wake();
     // SAFETY: plain field read on a live, opened context.
     let guessed = unsafe { (*input.as_ptr()).duration_estimation_method }
         == ff::ffi::AVDurationEstimationMethod::AVFMT_DURATION_FROM_BITRATE;
     if duration <= 0.0 || guessed {
-        count_length(path, shared, ctx);
+        count_length(path, shared, waker);
     }
 
     let mut serial = 0;
@@ -1768,7 +1767,7 @@ fn decode_audio(
         audio.drain(shared, serial, skip_until, start_offset);
         if packet.is_none() {
             lock(&shared.state).eof = true;
-            ctx.request_repaint();
+            waker.wake();
         }
     }
 }
@@ -1776,12 +1775,12 @@ fn decode_audio(
 /// Count the length of the audio at `path` on a thread of its own, from its
 /// packets, or by decoding those that don't say how long they last. The
 /// count so far shows as it goes, so the seek bar fills in.
-fn count_length(path: &std::path::Path, shared: &Arc<Shared>, ctx: &egui::Context) {
-    let (path, shared, ctx) = (path.to_path_buf(), shared.clone(), ctx.clone());
+fn count_length(path: &std::path::Path, shared: &Arc<Shared>, waker: &Waker) {
+    let (path, shared, waker) = (path.to_path_buf(), shared.clone(), waker.clone());
     let spawned = std::thread::Builder::new()
         .name("length".into())
         .spawn(move || {
-            if let Err(error) = scan_length(&path, &shared, &ctx) {
+            if let Err(error) = scan_length(&path, &shared, &waker) {
                 eprintln!("ommata: length of {}: {error}", path.display());
             }
         });
@@ -1790,11 +1789,7 @@ fn count_length(path: &std::path::Path, shared: &Arc<Shared>, ctx: &egui::Contex
     }
 }
 
-fn scan_length(
-    path: &std::path::Path,
-    shared: &Shared,
-    ctx: &egui::Context,
-) -> Result<(), ff::Error> {
+fn scan_length(path: &std::path::Path, shared: &Shared, waker: &Waker) -> Result<(), ff::Error> {
     let mut input = ff::format::input(path)?;
     let start_offset = start_time(&input);
     let mut audio = AudioTrack::open(&input).ok_or(ff::Error::StreamNotFound)?;
@@ -1803,7 +1798,7 @@ fn scan_length(
     let mut shown = Instant::now();
     let publish = |length: f64| {
         shared.length.store(length.to_bits(), Relaxed);
-        ctx.request_repaint();
+        waker.wake();
     };
     for (stream, packet) in input.packets() {
         if stream.index() != audio.index {
@@ -1938,7 +1933,7 @@ impl AudioTrack {
 /// Frame one of the video at `path`, scaled to fit `width`×`height` physical
 /// pixels: shown while the player for it starts. `None` for audio alone or a
 /// file that doesn't decode.
-pub fn poster(path: &std::path::Path, width: u32, height: u32) -> Option<ColorImage> {
+pub fn poster(path: &std::path::Path, width: u32, height: u32) -> Option<Bitmap> {
     let mut input = ff::format::input(path).ok()?;
     let start_offset = start_time(&input);
     let stream = video_stream(&input)?;
@@ -1976,7 +1971,7 @@ pub fn display_turns(stream: &ff::Stream) -> u8 {
 }
 
 /// `image` turned `turns` quarter turns clockwise.
-pub fn turn_image(image: ColorImage, turns: u8) -> ColorImage {
+pub fn turn_image(image: Bitmap, turns: u8) -> Bitmap {
     let [width, height] = image.size;
     let turns = turns % 4;
     if turns == 0 {
@@ -1999,7 +1994,7 @@ pub fn turn_image(image: ColorImage, turns: u8) -> ColorImage {
             pixels.push(image.pixels[from_y * width + from_x]);
         }
     }
-    ColorImage::new(size, pixels)
+    Bitmap::new(size, pixels)
 }
 
 /// Frame one from a quick slice-threaded decoder, scaled to fit the packed
@@ -2012,14 +2007,14 @@ const LETTERBOX_KEEP: usize = 4;
 
 /// The rows of `image` the picture fills, as fractions of its height from
 /// the top: (top, bottom). `None` for a frame that is black all over.
-fn lit_rows(image: &ColorImage) -> Option<(f32, f32)> {
+fn lit_rows(image: &Bitmap) -> Option<(f32, f32)> {
     // Brightest value (of 255) a bar's row may reach: video black with noise.
     const BLACK: u8 = 28;
     let [width, height] = image.size;
     let lit = |row: usize| {
         image.pixels[row * width..(row + 1) * width]
             .iter()
-            .any(|pixel| pixel.r().max(pixel.g()).max(pixel.b()) > BLACK)
+            .any(|[red, green, blue, _]| *red.max(green).max(blue) > BLACK)
     };
     let first = (0..height).find(|row| lit(*row))?;
     let last = (0..height).rfind(|row| lit(*row))?;
@@ -2087,7 +2082,7 @@ fn first_frame(
     video_time_base: f64,
     start_offset: f64,
     target: u64,
-) -> Option<(f64, ColorImage)> {
+) -> Option<(f64, Bitmap)> {
     let parameters = input.stream(video_index)?.parameters();
     let mut codec = ff::codec::Context::from_parameters(parameters).ok()?;
     codec.set_threading(ff::codec::threading::Config {
@@ -2115,7 +2110,7 @@ fn first_frame(
     let mut rgba = ff::frame::Video::empty();
     Scaler::new()?
         .run(&frame, &mut rgba, width, height)
-        .then(|| (pts, to_color_image(&rgba)))
+        .then(|| (pts, to_bitmap(&rgba)))
 }
 
 /// Skip decoding non-reference frames (or stop skipping). Frame threads pick
@@ -2233,37 +2228,37 @@ fn push_audio(shared: &Shared, chunk: Chunk) {
     lock(&shared.audio.chunks).push_back(chunk);
 }
 
-/// Copy an RGBA frame from the scaler into an egui image.
-pub fn to_color_image(frame: &ff::frame::Video) -> ColorImage {
+/// Copy an RGBA frame from the scaler into a bitmap. swscale's RGBA output
+/// is opaque, so it is already premultiplied.
+pub fn to_bitmap(frame: &ff::frame::Video) -> Bitmap {
     let (width, height) = (frame.width() as usize, frame.height() as usize);
     let stride = frame.stride(0);
     let data = frame.data(0);
-    let mut pixels = vec![Color32::BLACK; width * height];
-    // SAFETY: Color32 is #[repr(C)] over [u8; 4], so every byte pattern is a
-    // valid value; the byte view covers exactly the vector's initialized length.
-    // swscale's RGBA output is opaque, so it is already premultiplied.
-    let bytes = unsafe {
-        std::slice::from_raw_parts_mut(pixels.as_mut_ptr().cast::<u8>(), width * height * 4)
-    };
-    for (dst, src) in bytes.chunks_exact_mut(width * 4).zip(data.chunks(stride)) {
-        dst.copy_from_slice(&src[..width * 4]);
+    let mut pixels = vec![[0, 0, 0, 255]; width * height];
+    for (dst, src) in pixels.chunks_exact_mut(width).zip(data.chunks(stride)) {
+        dst.copy_from_slice(src[..width * 4].as_chunks::<4>().0);
     }
-    ColorImage::new([width, height], pixels)
+    Bitmap::new([width, height], pixels)
 }
 
 #[cfg(test)]
 mod tests {
     use crate::gpu::{self, Gpu};
     use crate::lock;
+    use crate::screen::{VideoView, waker};
     use std::cell::RefCell;
 
     thread_local! {
         /// GPU path for this test thread, with OMMATA_TEST_GPU=1.
         static GPU: RefCell<Option<Gpu>> = const { RefCell::new(None) };
+        /// What the player last drew, on the GPU path.
+        static VIEW: RefCell<VideoView> = RefCell::new(VideoView::default());
     }
 
     fn update(ctx: &eframe::egui::Context, player: &mut super::Player) {
-        GPU.with_borrow_mut(|gpu| player.update(ctx, gpu.as_mut()));
+        GPU.with_borrow_mut(|gpu| {
+            VIEW.with_borrow_mut(|view| player.update(&mut view.screen(ctx, gpu.as_mut())));
+        });
     }
 
     /// Every file in a folder of audio samples opens without video, plays,
@@ -2283,12 +2278,12 @@ mod tests {
         let mut failed = Vec::new();
         for path in files {
             let name = path.file_name().unwrap().to_string_lossy().to_string();
-            let mut player = super::Player::open(path, &ctx, None);
+            let mut player = super::Player::open(path, &waker(&ctx), false);
             player.muted = true;
             let started = std::time::Instant::now();
             while player.info.is_none() && player.error.is_none() && started.elapsed().as_secs() < 5
             {
-                player.update(&ctx, None);
+                update(&ctx, &mut player);
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             let result = (|| {
@@ -2340,13 +2335,10 @@ mod tests {
         let path = std::path::PathBuf::from(std::env::var("OMMATA_TEST_VIDEO").unwrap());
         ffmpeg_next::init().unwrap();
         let ctx = eframe::egui::Context::default();
-        let mut player = super::Player::open(path, &ctx, None);
+        let mut player = super::Player::open(path, &waker(&ctx), false);
         let started = std::time::Instant::now();
-        while player.texture().is_none()
-            && player.error.is_none()
-            && started.elapsed().as_secs() < 5
-        {
-            player.update(&ctx, None);
+        while !player.has_frame() && player.error.is_none() && started.elapsed().as_secs() < 5 {
+            update(&ctx, &mut player);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(player.error.is_none(), "{:?}", player.error);
@@ -2357,7 +2349,7 @@ mod tests {
             info.duration,
             started.elapsed()
         );
-        assert!(player.texture().is_some(), "no frame decoded");
+        assert!(player.has_frame(), "no frame decoded");
     }
 
     fn open_test_player() -> (eframe::egui::Context, super::Player) {
@@ -2370,7 +2362,8 @@ mod tests {
             gpu.register();
             GPU.set(Some(gpu));
         }
-        let player = GPU.with_borrow(|gpu| super::Player::open(path, &ctx, gpu.as_ref()));
+        let use_gpu = GPU.with_borrow(Option::is_some);
+        let player = super::Player::open(path, &waker(&ctx), use_gpu);
         // A large window on this HiDPI screen, in physical pixels.
         player.set_target(2800, 1600);
         (ctx, player)
@@ -2447,7 +2440,7 @@ mod tests {
             Some(frame) => {
                 let screen = eframe::egui::TextureId::User(0);
                 assert_eq!(
-                    player.texture(),
+                    VIEW.with_borrow(VideoView::texture),
                     Some(screen),
                     "frame wasn't drawn on the GPU"
                 );
@@ -2456,7 +2449,7 @@ mod tests {
             None => {
                 let image = player.last_cpu.clone().expect("no CPU frame shown");
                 let size = [image.size[0] as u32, image.size[1] as u32];
-                (image.as_raw().to_vec(), size)
+                (image.pixels.iter().flatten().copied().collect(), size)
             }
         };
         let path = std::env::var("OMMATA_TEST_VIDEO").unwrap();
@@ -2516,7 +2509,7 @@ mod tests {
             .unwrap_or_else(|| {
                 let image = player.last_cpu.clone().expect("no CPU frame shown");
                 let size = [image.size[0] as u32, image.size[1] as u32];
-                (image.as_raw().to_vec(), size)
+                (image.pixels.iter().flatten().copied().collect(), size)
             });
         // The video shader draws the frame's top row first, so the rows the GPU
         // reads back are already top-down.
@@ -2531,7 +2524,7 @@ mod tests {
     fn plays_without_pause_toggle() {
         let (ctx, mut player) = open_test_player();
         let started = std::time::Instant::now();
-        while player.texture().is_none() && started.elapsed().as_secs() < 5 {
+        while !player.has_frame() && started.elapsed().as_secs() < 5 {
             pump(&ctx, &mut player, 0.01);
         }
         let start = player.position;

@@ -10,6 +10,7 @@
 
 use crate::lock;
 use crate::video::{AudioConverter, seek_discarded, start_time};
+use crate::waker::Waker;
 use ffmpeg_next as ff;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -48,8 +49,8 @@ pub struct Waveform {
 }
 
 impl Waveform {
-    /// Start scanning the audio of `path`; `ctx` repaints as levels arrive.
-    pub fn spawn(path: PathBuf, ctx: eframe::egui::Context) -> Arc<Self> {
+    /// Start scanning the audio of `path`; `waker` is called as levels arrive.
+    pub fn spawn(path: PathBuf, waker: Waker) -> Arc<Self> {
         let waveform = Arc::new(Self::default());
         let scanned = waveform.clone();
         let spawned = std::thread::Builder::new()
@@ -60,7 +61,7 @@ impl Waveform {
                     scanned.scanned.store(levels.len(), Relaxed);
                     *lock(&scanned.levels) = levels;
                 } else {
-                    let result = scan_all(&path, &scanned, &ctx);
+                    let result = scan_all(&path, &scanned, &waker);
                     if result.is_err() && lock(&scanned.levels).is_empty() {
                         scanned.none.store(true, Relaxed);
                     } else if result.is_ok()
@@ -72,7 +73,7 @@ impl Waveform {
                     }
                 }
                 scanned.done.store(true, Relaxed);
-                ctx.request_repaint();
+                waker.wake();
             });
         if let Err(error) = spawned {
             eprintln!("ommata: waveform thread: {error}");
@@ -245,16 +246,12 @@ fn audio_stream(input: &ff::format::context::Input) -> Option<ff::format::stream
 /// Take the rough waveform of a long file on a network share: short
 /// stretches spread evenly across it, read by one thread, as the
 /// connection is the limit.
-fn sample_all(
-    path: &std::path::Path,
-    waveform: &Waveform,
-    ctx: &eframe::egui::Context,
-) -> Result<(), ff::Error> {
+fn sample_all(path: &std::path::Path, waveform: &Waveform, waker: &Waker) -> Result<(), ff::Error> {
     // Widest first: one sample in 16 across the whole bar, then the ones
     // between them.
     let mut order: Vec<usize> = (0..REMOTE_SAMPLES).collect();
     order.sort_by_key(|&index| (std::cmp::Reverse(width(index)), index));
-    sample(path, waveform, ctx, REMOTE_SAMPLES, &order)
+    sample(path, waveform, waker, REMOTE_SAMPLES, &order)
 }
 
 /// How many sample spacings sample `index` stands for until its neighbours
@@ -273,7 +270,7 @@ fn width(index: usize) -> usize {
 fn sample(
     path: &std::path::Path,
     waveform: &Waveform,
-    ctx: &eframe::egui::Context,
+    waker: &Waker,
     samples: usize,
     indices: &[usize],
 ) -> Result<(), ff::Error> {
@@ -373,10 +370,10 @@ fn sample(
         waveform.sampled.fetch_add(1, Relaxed);
         if last_repaint.elapsed().as_millis() > 100 {
             last_repaint = std::time::Instant::now();
-            ctx.request_repaint();
+            waker.wake();
         }
     }
-    ctx.request_repaint();
+    waker.wake();
     Ok(())
 }
 
@@ -385,7 +382,7 @@ fn sample(
 fn scan_all(
     path: &std::path::Path,
     waveform: &Arc<Waveform>,
-    ctx: &eframe::egui::Context,
+    waker: &Waker,
 ) -> Result<(), ff::Error> {
     let duration = {
         let input = ff::format::input(path)?;
@@ -396,7 +393,7 @@ fn scan_all(
     if remote && duration >= SPLIT_SECS {
         // Reading a whole film over the network would take minutes, so the
         // rough waveform is the one it keeps.
-        sample_all(path, waveform, ctx)?;
+        sample_all(path, waveform, waker)?;
         let rough = lock(&waveform.rough).clone();
         waveform.scanned.store(rough.len(), Relaxed);
         *lock(&waveform.levels) = rough;
@@ -409,7 +406,7 @@ fn scan_all(
         cores.clamp(1, MAX_THREADS)
     };
     if threads == 1 {
-        return scan(path, waveform, ctx, 0.0, f64::INFINITY);
+        return scan(path, waveform, waker, 0.0, f64::INFINITY);
     }
     let stretch = duration / threads as f64;
     let results: Vec<_> = std::thread::scope(|scope| {
@@ -422,7 +419,7 @@ fn scan_all(
                 } else {
                     from + stretch
                 };
-                scope.spawn(move || scan(path, waveform, ctx, from, to))
+                scope.spawn(move || scan(path, waveform, waker, from, to))
             })
             .collect();
         handles
@@ -441,7 +438,7 @@ fn scan_all(
 fn scan(
     path: &std::path::Path,
     waveform: &Waveform,
-    ctx: &eframe::egui::Context,
+    waker: &Waker,
     from: f64,
     to: f64,
 ) -> Result<(), ff::Error> {
@@ -516,7 +513,7 @@ fn scan(
         }
         if last_repaint.elapsed().as_millis() > 250 {
             last_repaint = std::time::Instant::now();
-            ctx.request_repaint();
+            waker.wake();
         }
     }
     if count > 0 {
@@ -534,9 +531,8 @@ mod tests {
     fn waveform_speed() {
         let path = std::path::PathBuf::from(std::env::var("OMMATA_TEST_VIDEO").unwrap());
         ffmpeg_next::init().unwrap();
-        let ctx = eframe::egui::Context::default();
         let started = std::time::Instant::now();
-        let waveform = super::Waveform::spawn(path, ctx);
+        let waveform = super::Waveform::spawn(path, super::Waker::silent());
         let limit: f64 = std::env::var("OMMATA_TEST_SECS")
             .ok()
             .and_then(|secs| secs.parse().ok())
@@ -560,11 +556,11 @@ mod tests {
     fn stretches_match_one_pass() {
         let path = std::path::PathBuf::from(std::env::var("OMMATA_TEST_VIDEO").unwrap());
         ffmpeg_next::init().unwrap();
-        let ctx = eframe::egui::Context::default();
+        let waker = super::Waker::silent();
         let (whole, split) = (super::Waveform::default(), super::Waveform::default());
-        super::scan(&path, &whole, &ctx, 0.0, 240.0).unwrap();
-        super::scan(&path, &split, &ctx, 0.0, 120.0).unwrap();
-        super::scan(&path, &split, &ctx, 120.0, 240.0).unwrap();
+        super::scan(&path, &whole, &waker, 0.0, 240.0).unwrap();
+        super::scan(&path, &split, &waker, 0.0, 120.0).unwrap();
+        super::scan(&path, &split, &waker, 120.0, 240.0).unwrap();
         let (whole, split) = (super::lock(&whole.levels), super::lock(&split.levels));
         assert_eq!(whole.len(), split.len());
         let worst = whole

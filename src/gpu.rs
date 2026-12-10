@@ -4,283 +4,13 @@
 //! the CPU.
 
 use crate::grain::{self, Grain};
+use crate::vaapi::{DRM_FORMAT_MOD_INVALID, DRM_FORMAT_R16, DrmDescriptor, VaFrame};
 use eframe::egui::TextureId;
 use eframe::egui::mutex::RwLock;
 use eframe::egui_wgpu;
 use ffmpeg_next as ff;
-use std::ffi::c_void;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::Arc;
-
-/// Handle of the VA-API display a surface belongs to.
-#[derive(Clone, Copy)]
-pub struct VaDisplay(*mut c_void);
-
-// SAFETY: a VADisplay is a thread-safe libva handle; libva serializes calls.
-unsafe impl Send for VaDisplay {}
-
-impl VaDisplay {
-    /// Whether the driver decodes the VAProfile `profile`; a profile the
-    /// GPU only encodes has no VLD (decode) entry point.
-    fn can_decode(self, profile: i32) -> bool {
-        const VA_ENTRYPOINT_VLD: i32 = 1;
-        // SAFETY: libva fills at most vaMaxNumEntrypoints() entries.
-        unsafe {
-            let mut entrypoints = vec![0; vaMaxNumEntrypoints(self.0).max(0) as usize];
-            let mut count = 0;
-            let status =
-                vaQueryConfigEntrypoints(self.0, profile, entrypoints.as_mut_ptr(), &mut count);
-            status == VA_STATUS_SUCCESS
-                && entrypoints[..count.max(0) as usize].contains(&VA_ENTRYPOINT_VLD)
-        }
-    }
-}
-
-const VA_STATUS_SUCCESS: i32 = 0;
-const VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2: u32 = 0x4000_0000;
-const VA_EXPORT_SURFACE_READ_ONLY: u32 = 0x0001;
-const VA_EXPORT_SURFACE_SEPARATE_LAYERS: u32 = 0x0004;
-const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
-/// DRM fourcc "R16 ": the 16-bit luma plane of P010 and P012 surfaces.
-const DRM_FORMAT_R16: u32 = 0x2036_3152;
-
-#[repr(C)]
-#[derive(Default, Clone, Copy)]
-struct DrmObject {
-    fd: i32,
-    size: u32,
-    modifier: u64,
-}
-
-#[repr(C)]
-#[derive(Default, Clone, Copy)]
-struct DrmLayer {
-    drm_format: u32,
-    num_planes: u32,
-    object_index: [u32; 4],
-    offset: [u32; 4],
-    pitch: [u32; 4],
-}
-
-/// libva's VADRMPRIMESurfaceDescriptor.
-#[repr(C)]
-#[derive(Default)]
-struct DrmDescriptor {
-    fourcc: u32,
-    width: u32,
-    height: u32,
-    num_objects: u32,
-    objects: [DrmObject; 4],
-    num_layers: u32,
-    layers: [DrmLayer; 4],
-}
-
-#[link(name = "va")]
-unsafe extern "C" {
-    fn vaSyncSurface(display: *mut c_void, surface: u32) -> i32;
-    fn vaMaxNumEntrypoints(display: *mut c_void) -> i32;
-    fn vaQueryConfigEntrypoints(
-        display: *mut c_void,
-        profile: i32,
-        entrypoints: *mut i32,
-        count: *mut i32,
-    ) -> i32;
-    fn vaExportSurfaceHandle(
-        display: *mut c_void,
-        surface: u32,
-        mem_type: u32,
-        flags: u32,
-        descriptor: *mut c_void,
-    ) -> i32;
-}
-
-/// FFmpeg's decoder for `codec` that can decode on a VA-API device. For AV1
-/// this is FFmpeg's own decoder, not the default libdav1d.
-pub fn decoder(codec: ff::codec::Id) -> Option<ff::Codec> {
-    const HW_DEVICE_CTX: i32 = 0x01;
-    let mut state = std::ptr::null_mut();
-    // SAFETY: walks FFmpeg's static codec list and their static configs.
-    unsafe {
-        loop {
-            let candidate = ff::ffi::av_codec_iterate(&mut state);
-            if candidate.is_null() {
-                return None;
-            }
-            if ff::ffi::av_codec_is_decoder(candidate) == 0 || (*candidate).id != codec.into() {
-                continue;
-            }
-            let mut index = 0;
-            loop {
-                let config = ff::ffi::avcodec_get_hw_config(candidate, index);
-                if config.is_null() {
-                    break;
-                }
-                if (*config).device_type == ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI
-                    && (*config).methods & HW_DEVICE_CTX != 0
-                {
-                    return Some(ff::Codec::wrap(candidate));
-                }
-                index += 1;
-            }
-        }
-    }
-}
-
-/// The VA-API device a decoder renders into.
-pub struct VaDevice(*mut ff::ffi::AVBufferRef);
-
-// SAFETY: the device reference is only created, cloned and freed; FFmpeg's
-// hardware device contexts are thread-safe.
-unsafe impl Send for VaDevice {}
-
-impl VaDevice {
-    /// Open the default render node, or `None` without a usable GPU driver.
-    pub fn open() -> Option<Self> {
-        let mut device = std::ptr::null_mut();
-        // SAFETY: FFmpeg writes a new reference into `device` on success.
-        let status = unsafe {
-            ff::ffi::av_hwdevice_ctx_create(
-                &mut device,
-                ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        (status >= 0 && !device.is_null()).then_some(Self(device))
-    }
-
-    /// Whether this GPU can decode the stream of `parameters`. Only AV1 is
-    /// checked: FFmpeg's AV1 decoder has no CPU fallback, while the other
-    /// decoders fall back on their own when the GPU lacks a profile.
-    pub fn decodes(&self, parameters: &ff::codec::Parameters) -> bool {
-        const VA_PROFILE_AV1_PROFILE0: i32 = 32;
-        const VA_PROFILE_AV1_PROFILE1: i32 = 33;
-        const AV_PROFILE_AV1_HIGH: i32 = 1;
-        if parameters.id() != ff::codec::Id::AV1 {
-            return true;
-        }
-        // SAFETY: plain field read on valid codec parameters.
-        let profile = match unsafe { (*parameters.as_ptr()).profile } {
-            AV_PROFILE_AV1_HIGH => VA_PROFILE_AV1_PROFILE1,
-            // Main, and streams that don't say, which are almost always main.
-            _ => VA_PROFILE_AV1_PROFILE0,
-        };
-        self.display().can_decode(profile)
-    }
-
-    /// Make `decoder` decode into this device's surfaces when it supports the
-    /// codec. `surfaces` frames may be held outside the decoder at once.
-    pub fn attach(&self, decoder: &mut ff::codec::Context, surfaces: i32) {
-        // SAFETY: plain field writes on a codec context that isn't open yet;
-        // the decoder takes its own reference to the device.
-        unsafe {
-            let context = decoder.as_mut_ptr();
-            (*context).hw_device_ctx = ff::ffi::av_buffer_ref(self.0);
-            (*context).get_format = Some(prefer_vaapi);
-            (*context).extra_hw_frames = surfaces;
-            // Film grain comes back as parameters for the shader instead of
-            // being left to the driver, which may not apply it (grain.rs).
-            (*context).export_side_data |= ff::ffi::AV_CODEC_EXPORT_DATA_FILM_GRAIN;
-        }
-    }
-
-    /// The libva display of this device.
-    pub fn display(&self) -> VaDisplay {
-        // SAFETY: a VAAPI device context's hwctx is an AVVAAPIDeviceContext.
-        unsafe {
-            let device = (*self.0).data.cast::<ff::ffi::AVHWDeviceContext>();
-            let hwctx = (*device).hwctx.cast::<ff::ffi::AVVAAPIDeviceContext>();
-            VaDisplay((*hwctx).display)
-        }
-    }
-}
-
-impl Drop for VaDevice {
-    fn drop(&mut self) {
-        // SAFETY: releases the reference from open().
-        unsafe { ff::ffi::av_buffer_unref(&mut self.0) };
-    }
-}
-
-/// Pick the VA-API surface format when the decoder offers it for this
-/// stream, else its first (software) format.
-unsafe extern "C" fn prefer_vaapi(
-    _context: *mut ff::ffi::AVCodecContext,
-    formats: *const ff::ffi::AVPixelFormat,
-) -> ff::ffi::AVPixelFormat {
-    let mut index = 0;
-    // SAFETY: FFmpeg passes a list terminated by AV_PIX_FMT_NONE.
-    unsafe {
-        loop {
-            let format = *formats.add(index);
-            if format == ff::ffi::AVPixelFormat::AV_PIX_FMT_NONE {
-                return *formats;
-            }
-            if format == ff::ffi::AVPixelFormat::AV_PIX_FMT_VAAPI {
-                return format;
-            }
-            index += 1;
-        }
-    }
-}
-
-/// Whether `frame` lives in a VA-API surface.
-pub fn is_hardware(frame: &ff::frame::Video) -> bool {
-    // SAFETY: plain field read on a valid frame.
-    unsafe { (*frame.as_ptr()).format == ff::ffi::AVPixelFormat::AV_PIX_FMT_VAAPI as i32 }
-}
-
-/// Copy a VA-API frame into system memory (the fallback when the GPU path
-/// fails). Returns false on failure.
-pub fn download(hardware: &ff::frame::Video, software: &mut ff::frame::Video) -> bool {
-    // SAFETY: both frames are valid; FFmpeg allocates the software frame.
-    unsafe {
-        ff::ffi::av_frame_unref(software.as_mut_ptr());
-        ff::ffi::av_hwframe_transfer_data(software.as_mut_ptr(), hardware.as_ptr(), 0) >= 0
-    }
-}
-
-/// A decoded frame in a VA-API surface, to be drawn at `width`×`height`.
-pub struct VaFrame {
-    frame: ff::frame::Video,
-    display: VaDisplay,
-    /// AV1 film grain to add while drawing.
-    grain: Option<Box<Grain>>,
-    pub width: u32,
-    pub height: u32,
-}
-
-impl VaFrame {
-    /// Wait for the GPU to finish decoding `frame`; `None` if it failed.
-    pub fn new(
-        frame: ff::frame::Video,
-        display: VaDisplay,
-        width: u32,
-        height: u32,
-    ) -> Option<Self> {
-        let surface = surface_id(&frame);
-        // SAFETY: the surface belongs to `display` and is kept alive by `frame`.
-        let status = unsafe { vaSyncSurface(display.0, surface) };
-        (status == VA_STATUS_SUCCESS).then(|| Self {
-            grain: Grain::of(&frame).map(Box::new),
-            frame,
-            display,
-            width,
-            height,
-        })
-    }
-
-    /// Bytes of the surface, for queue budgets.
-    pub fn bytes(&self) -> usize {
-        self.frame.width() as usize * self.frame.height() as usize * 3 / 2
-    }
-}
-
-fn surface_id(frame: &ff::frame::Video) -> u32 {
-    // SAFETY: a VAAPI frame stores its VASurfaceID in data[3].
-    unsafe { (*frame.as_ptr()).data[3] as usize as u32 }
-}
 
 /// DRM formats of the planes VA-API exports, and the texture formats they
 /// are imported as.
@@ -1133,21 +863,7 @@ impl Gpu {
 
     /// Convert `frame` to RGB into `target`, scaled to its size.
     pub fn convert(&mut self, frame: VaFrame, target: &wgpu::Texture) -> Result<(), String> {
-        let mut descriptor = DrmDescriptor::default();
-        // SAFETY: the surface is alive while `frame` is; libva fills the
-        // descriptor and hands us ownership of its file descriptors.
-        let status = unsafe {
-            vaExportSurfaceHandle(
-                frame.display.0,
-                surface_id(&frame.frame),
-                VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
-                VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_SEPARATE_LAYERS,
-                (&mut descriptor as *mut DrmDescriptor).cast(),
-            )
-        };
-        if status != VA_STATUS_SUCCESS {
-            return Err(format!("vaExportSurfaceHandle failed ({status})"));
-        }
+        let descriptor = frame.export()?;
         let count = (descriptor.num_objects as usize).min(4);
         // Closed on return; each imported plane holds its own duplicate.
         // SAFETY: libva gave us these descriptors to own.
@@ -1169,8 +885,8 @@ impl Gpu {
             descriptor.width.div_ceil(2),
             descriptor.height.div_ceil(2),
         )?;
-        let colors = colors(&frame.frame);
-        if frame.grain.is_some() && self.grain.is_none() {
+        let colors = colors(frame.video());
+        if frame.grain().is_some() && self.grain.is_none() {
             let device = &self.device;
             self.grain = Some(checked(device, || GrainPasses::new(device))?);
         }
@@ -1196,15 +912,15 @@ impl Gpu {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        match &frame.grain {
+        match frame.grain() {
             Some(grain) => {
                 let wide = descriptor.layers[0].drm_format == DRM_FORMAT_R16;
                 self.draw_grain(&mut encoder, luma, chroma, grain, wide, colors, target);
             }
             None => {
                 let crop = [
-                    frame.frame.width() as f32 / descriptor.width as f32,
-                    frame.frame.height() as f32 / descriptor.height as f32,
+                    frame.video().width() as f32 / descriptor.width as f32,
+                    frame.video().height() as f32 / descriptor.height as f32,
                 ];
                 let uniforms = Uniforms::default()
                     .matrix(&colors.matrix)
@@ -1685,8 +1401,8 @@ mod tests {
     #[ignore]
     fn va_device_decodes_hevc() {
         ffmpeg_next::init().unwrap();
-        assert!(super::decoder(ffmpeg_next::codec::Id::HEVC).is_some());
-        assert!(super::VaDevice::open().is_some(), "no VA-API device");
+        assert!(crate::vaapi::decoder(ffmpeg_next::codec::Id::HEVC).is_some());
+        assert!(crate::vaapi::VaDevice::open().is_some(), "no VA-API device");
     }
 
     /// Needs an AV1-capable VA-API driver: cargo test --release av1 -- --ignored
@@ -1694,9 +1410,10 @@ mod tests {
     #[ignore]
     fn av1_decodes_on_the_gpu() {
         ffmpeg_next::init().unwrap();
-        let codec = super::decoder(ffmpeg_next::codec::Id::AV1).expect("no AV1 VA-API decoder");
+        let codec =
+            crate::vaapi::decoder(ffmpeg_next::codec::Id::AV1).expect("no AV1 VA-API decoder");
         assert_eq!(codec.name(), "av1");
-        let device = super::VaDevice::open().expect("no VA-API device");
+        let device = crate::vaapi::VaDevice::open().expect("no VA-API device");
         // Main profile, which every AV1-capable GPU decodes.
         assert!(device.display().can_decode(32), "GPU lacks AV1 decoding");
     }

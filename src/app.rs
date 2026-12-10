@@ -1,6 +1,7 @@
 //! Window, input, and the save flow. Edits stay in memory per file until the user
 //! saves (overwrite in place) or saves a copy (`name-edit.ext`).
 
+use crate::bitmap::Bitmap;
 use crate::fonts;
 use crate::gpu::Gpu;
 use crate::keys::{self, Action, Chord, Keymap};
@@ -8,6 +9,7 @@ use crate::library::{self, Kind};
 use crate::media::{self, MediaKeys};
 use crate::picture::{self, Decoded, Edit};
 use crate::readahead;
+use crate::screen::{self, VideoView};
 use crate::settings::Settings;
 use crate::sidecar::{self, Meta};
 use crate::subtitle;
@@ -235,6 +237,8 @@ pub struct App {
     last_step: isize,
     images: HashMap<PathBuf, Slot>,
     player: Option<(PathBuf, Player)>,
+    /// Textures of the player's frames and hover thumbnails.
+    view: VideoView,
     /// What the canvas last drew for the current file.
     drawn: Option<Drawn>,
     /// When the shown file last changed, and when its loading starts if that
@@ -258,8 +262,8 @@ pub struct App {
     /// Frame one of the current video and the ones either side of it, shown
     /// the moment one opens; `None` while decoding or when it has none.
     posters: HashMap<PathBuf, Option<egui::TextureHandle>>,
-    poster_sender: Sender<(PathBuf, Option<egui::ColorImage>)>,
-    poster_receiver: Receiver<(PathBuf, Option<egui::ColorImage>)>,
+    poster_sender: Sender<(PathBuf, Option<Bitmap>)>,
+    poster_receiver: Receiver<(PathBuf, Option<Bitmap>)>,
     edits: HashMap<PathBuf, Edit>,
     trims: HashMap<PathBuf, Trim>,
     trim_mode: bool,
@@ -420,6 +424,7 @@ impl App {
             last_step: 1,
             images: HashMap::new(),
             player: None,
+            view: VideoView::default(),
             drawn: None,
             last_go: None,
             loads_due: None,
@@ -840,8 +845,9 @@ impl App {
             }
         }
         if library::kind(&path).is_some_and(Kind::plays) && self.player.is_none() {
-            let gpu = self.gpu.as_ref().filter(|gpu| !gpu.failed);
-            self.player = Some((path.clone(), Player::open(path, ctx, gpu)));
+            let use_gpu = self.gpu.as_ref().is_some_and(|gpu| !gpu.failed);
+            let player = Player::open(path.clone(), &screen::waker(ctx), use_gpu);
+            self.player = Some((path, player));
         }
         self.sync_waveform(ctx);
     }
@@ -854,7 +860,7 @@ impl App {
             .filter(|_| self.settings.waveform)
             .map(|(path, _)| path.clone());
         if self.wave.as_ref().map(|(path, _)| path) != want.as_ref() {
-            self.wave = want.map(|path| (path.clone(), Waveform::spawn(path, ctx.clone())));
+            self.wave = want.map(|path| (path.clone(), Waveform::spawn(path, screen::waker(ctx))));
             self.wave_cache = None;
             self.wave_reveal = None;
         }
@@ -940,8 +946,10 @@ impl App {
         }
         while let Ok((path, image)) = self.poster_receiver.try_recv() {
             if let Some(slot) = self.posters.get_mut(&path) {
-                *slot = image
-                    .map(|image| ctx.load_texture("poster", image, egui::TextureOptions::LINEAR));
+                *slot = image.map(|image| {
+                    let image = screen::color_image(image);
+                    ctx.load_texture("poster", image, egui::TextureOptions::LINEAR)
+                });
             }
         }
         while let Ok((path, result)) = self.loader.receiver.try_recv() {
@@ -952,7 +960,7 @@ impl App {
                 Ok(decoded) => Slot::Ready {
                     texture: ctx.load_texture(
                         path.to_string_lossy(),
-                        decoded.image,
+                        screen::color_image(decoded.image),
                         TextureOptions::LINEAR,
                     ),
                     size: decoded.size,
@@ -2014,7 +2022,10 @@ impl App {
                     }
                     return;
                 }
-                let (Some(texture), Some(info)) = (player.texture(), &player.info) else {
+                let (Some(texture), Some(info)) = (
+                    self.view.texture().filter(|_| player.has_frame()),
+                    &player.info,
+                ) else {
                     // Not started yet: its first frame if decoded ahead,
                     // else the frame of the video just left.
                     self.video_stand_in(ui, rect, &response, &path);
@@ -2202,8 +2213,11 @@ impl App {
                     .subtitle_textures
                     .entry((cue.id, index))
                     .or_insert_with(|| {
-                        ui.ctx()
-                            .load_texture("subtitle", (**image).clone(), TextureOptions::LINEAR)
+                        ui.ctx().load_texture(
+                            "subtitle",
+                            screen::color_image((**image).clone()),
+                            TextureOptions::LINEAR,
+                        )
                     });
                 let rect = Rect::from_min_size(
                     placed.min + (shown.min - union.min) * scale,
@@ -3221,7 +3235,7 @@ impl App {
                             action = timeline_action;
                         }
                         if let Some((time, at)) = hover {
-                            hover_preview(ctx, player, time, at, turns, &palette);
+                            hover_preview(ctx, &mut self.view, player, time, at, turns, &palette);
                         }
                         if !tracks.is_empty() {
                             let button =
@@ -3972,7 +3986,7 @@ impl eframe::App for App {
         if let Some((_, player)) = &mut self.player {
             // Playback shows no frame past the out point.
             player.stop = trim.map(|trim| trim.end);
-            next = player.update(&ctx, self.gpu.as_mut());
+            next = player.update(&mut self.view.screen(&ctx, self.gpu.as_mut()));
             if let Some(trim) = trim
                 && !player.paused
                 && player.position >= trim.end
@@ -4504,15 +4518,14 @@ fn cropped_rows(texture: egui::TextureId, rect: Rect, top: f32, bottom: f32) -> 
 /// keyframe at or before `time`, with the hovered time under it.
 fn hover_preview(
     ctx: &egui::Context,
+    view: &mut VideoView,
     player: &mut Player,
     time: f64,
     at: Pos2,
     turns: u8,
     palette: &crate::theme::Palette,
 ) {
-    let thumbnail = player
-        .preview_at(time, ctx)
-        .map(|texture| (texture.id(), texture.size_vec2()));
+    let thumbnail = view.preview(ctx, player, time);
     let mut size = thumbnail.map_or(vec2(0.0, 0.0), |(_, size)| size * 0.75);
     if turns % 2 == 1 {
         size = vec2(size.y, size.x);

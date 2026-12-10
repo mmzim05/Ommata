@@ -4,8 +4,9 @@
 //! beside the video is read whole when chosen. The UI asks for the cues due
 //! at the frame on screen and draws them.
 
+use crate::bitmap::Bitmap;
 use crate::lock;
-use eframe::egui::{self, Color32, ColorImage};
+use eframe::egui;
 use ffmpeg_next as ff;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -44,7 +45,7 @@ pub struct Track {
 pub enum Part {
     /// A picture and where it goes, in pixels of the cue's canvas.
     Bitmap {
-        image: Arc<ColorImage>,
+        image: Arc<Bitmap>,
         rect: egui::Rect,
     },
     /// Lines of text, joined by newlines; the UI styles and places them.
@@ -470,7 +471,7 @@ fn convert_rect(rect: ff::subtitle::Rect) -> Option<Part> {
                     pixels.extend(line.iter().map(|index| {
                         let argb = palette.get(usize::from(*index)).copied().unwrap_or(0);
                         let [b, g, r, a] = argb.to_le_bytes();
-                        Color32::from_rgba_unmultiplied(r, g, b, a)
+                        [r, g, b, a]
                     }));
                 }
                 pixels
@@ -480,7 +481,7 @@ fn convert_rect(rect: ff::subtitle::Rect) -> Option<Part> {
                 egui::vec2(width as f32, height as f32),
             );
             Some(Part::Bitmap {
-                image: Arc::new(ColorImage::new([width, height], pixels)),
+                image: Arc::new(Bitmap::from_unmultiplied([width, height], pixels)),
                 rect,
             })
         }
