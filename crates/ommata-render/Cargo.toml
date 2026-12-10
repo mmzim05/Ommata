@@ -1,0 +1,29 @@
+[package]
+name = "ommata-render"
+version = "0.0.0"
+edition = "2024"
+description = "Draws Ommata's frames with Vulkan (wgpu) and turns them into egui textures"
+license = "GPL-3.0-or-later"
+publish = false
+build = "../../build.rs"
+
+# Released with the app, not on its own.
+[package.metadata.release]
+release = false
+
+[dependencies]
+ommata-core.workspace = true
+ommata-player.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+wgpu.workspace = true
+ffmpeg-next.workspace = true
+pollster = "0.4"
+
+[features]
+# Link FFmpeg statically, as the app does (see the root Cargo.toml).
+default = ["static"]
+static = ["ffmpeg-next/static", "ommata-player/static"]
+
+[dev-dependencies]
+image.workspace = true

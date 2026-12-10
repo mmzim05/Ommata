@@ -1,34 +1,11 @@
 mod app;
-mod bitmap;
-mod crop;
-mod crop_ui;
 mod desktop;
-mod fonts;
-mod gpu;
-mod grain;
-mod heif;
-mod keys;
-mod library;
 mod media;
-mod picture;
-mod preview;
-mod readahead;
-mod screen;
-mod settings;
-mod sidecar;
-mod subtitle;
-mod tags;
-mod theme;
-mod trim;
 mod update;
-mod vaapi;
-mod video;
-mod waker;
-mod waveform;
-mod widgets;
 
 use eframe::egui;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use ommata_render::gpu;
+use std::sync::Arc;
 
 fn main() -> eframe::Result {
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
@@ -92,18 +69,11 @@ fn thumbnail(args: &[std::ffi::OsString]) -> i32 {
         .to_str()
         .and_then(|text| text.parse().ok())
         .unwrap_or(256);
-    match picture::thumbnail(input.as_ref(), output.as_ref(), size) {
+    match ommata_core::picture::thumbnail(input.as_ref(), output.as_ref(), size) {
         Ok(()) => 0,
         Err(error) => {
             eprintln!("ommata: thumbnail: {error}");
             1
         }
     }
-}
-
-/// Lock `mutex`, recovering the data if another thread panicked while holding
-/// it: every shared value here stays consistent between statements, so a
-/// panic elsewhere never leaves it half-written.
-pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

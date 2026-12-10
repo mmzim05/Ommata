@@ -8,10 +8,10 @@
 //! A finished waveform is kept in ~/.cache/ommata/waveforms, so opening the
 //! file again shows it at once.
 
-use crate::lock;
-use crate::video::{AudioConverter, seek_discarded, start_time};
-use crate::waker::Waker;
 use ffmpeg_next as ff;
+use ommata_core::ffmpeg::{AudioConverter, seek_discarded, start_time};
+use ommata_core::lock;
+use ommata_core::waker::Waker;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -389,7 +389,7 @@ fn scan_all(
         audio_stream(&input).ok_or(ff::Error::StreamNotFound)?;
         input.duration().max(0) as f64 / f64::from(ff::ffi::AV_TIME_BASE)
     };
-    let remote = crate::readahead::is_remote(path);
+    let remote = ommata_core::readahead::is_remote(path);
     if remote && duration >= SPLIT_SECS {
         // Reading a whole film over the network would take minutes, so the
         // rough waveform is the one it keeps.

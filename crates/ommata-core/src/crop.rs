@@ -2,7 +2,7 @@
 //! aspect-ratio rules. Rectangles are normalized (0 to 1) over the turned
 //! picture. Drawing and pointer handling are in `crop_ui`.
 
-use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
+use emath::{Pos2, Rect, Vec2, pos2, vec2};
 
 /// The aspect ratios the crop bar offers, and the keys 1 to 5 pick.
 pub const ASPECTS: [(&str, Option<f32>); 5] = [

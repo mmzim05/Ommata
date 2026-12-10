@@ -1,7 +1,7 @@
 //! Installed fonts for text subtitles: listed by fontconfig (`fc-list`) in
 //! the background, and the chosen one installed in egui as its own family.
 
-use eframe::egui;
+use egui;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, OnceLock};

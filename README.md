@@ -241,6 +241,22 @@ sudo ./scripts/install.sh   # installs to /usr/local, with file-manager thumbnai
 `cargo release patch --execute` tags a new version (see [CHANGELOG.md](CHANGELOG.md)),
 and `./scripts/build-appimage.sh` builds its AppImage and `.zsync` for the GitHub release.
 
+## How the code is split
+
+Ommata is a Cargo workspace. Each part works without the ones above it, so the player,
+the picture code or the widgets can be reused in another app.
+
+| Crate | What it holds | Needs |
+|---|---|---|
+| `ommata-core` | Pictures, HEIC, sidecars, library, trim, crop rules, FFmpeg helpers | FFmpeg |
+| `ommata-player` | Video, audio, subtitles, waveform and hover thumbnails; hands frames to a `Screen` | `ommata-core` |
+| `ommata-render` | Vulkan (wgpu) drawing of VA-API video, and the egui textures | `ommata-player` |
+| `ommata-ui` | Theme, fonts, key bindings, settings, tag bar, icons, crop controls | egui |
+| `ommata` | The window: `App` wires the crates together | all of them |
+
+`cargo test` runs the tests of every crate. A crate can be tested alone, for example
+`cargo test -p ommata-core`.
+
 ## Licence
 
 [GPL-3.0-or-later](LICENSE)

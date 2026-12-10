@@ -2,10 +2,10 @@
 //! the picture, the rotate, flip and crop buttons, and the aspect row. The
 //! rules they follow are in `crop`; the app only decides when they show.
 
-use crate::crop::{ASPECTS, CropTool, Grab, grab_at};
 use crate::theme::Palette;
 use crate::widgets::{Icon, filled_button, hand, icon, icon_toggle};
-use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Stroke, pos2, vec2};
+use egui::{self, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Stroke, pos2, vec2};
+use ommata_core::crop::{ASPECTS, CropTool, Grab, grab_at};
 
 /// How close to an edge (in points) a press grabs it.
 const HIT: f32 = 12.0;

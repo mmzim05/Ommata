@@ -8,7 +8,7 @@
 //! No default key types a character on its own: letters, digits and
 //! punctuation take Alt (or Ctrl), so typing starts a tag instead.
 
-use eframe::egui::{Key, Modifiers};
+use egui::{Key, Modifiers};
 use std::collections::BTreeMap;
 use std::fmt;
 

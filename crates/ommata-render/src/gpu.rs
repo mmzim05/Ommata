@@ -3,12 +3,12 @@
 //! to RGB by a shader straight into GPU textures. Pixels never pass through
 //! the CPU.
 
-use crate::grain::{self, Grain};
-use crate::vaapi::{DRM_FORMAT_MOD_INVALID, DRM_FORMAT_R16, DrmDescriptor, VaFrame};
-use eframe::egui::TextureId;
-use eframe::egui::mutex::RwLock;
-use eframe::egui_wgpu;
+use egui::TextureId;
+use egui::mutex::RwLock;
+use egui_wgpu;
 use ffmpeg_next as ff;
+use ommata_player::grain::{self, Grain};
+use ommata_player::vaapi::{DRM_FORMAT_MOD_INVALID, DRM_FORMAT_R16, DrmDescriptor, VaFrame};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::sync::Arc;
 
@@ -1320,7 +1320,6 @@ fn colors(frame: &ff::frame::Video) -> Colors {
     }
 }
 
-#[cfg(test)]
 impl Gpu {
     /// The screen texture's pixels (RGBA rows, top-down) and size.
     pub fn read_screen(&self) -> (Vec<u8>, [u32; 2]) {
@@ -1334,8 +1333,7 @@ impl Gpu {
     }
 }
 
-/// The pixels of an RGBA8 `texture`, rows top-down, for tests.
-#[cfg(test)]
+/// The pixels of an RGBA8 `texture`, rows top-down, for tests and tools.
 pub fn read_texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -1381,8 +1379,7 @@ pub fn read_texture(
 }
 
 /// A Vulkan device without a window, for running the GPU path under
-/// `cargo test`.
-#[cfg(test)]
+/// `cargo test` and in tools.
 pub fn headless() -> (wgpu::Device, wgpu::Queue) {
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN,
@@ -1401,8 +1398,11 @@ mod tests {
     #[ignore]
     fn va_device_decodes_hevc() {
         ffmpeg_next::init().unwrap();
-        assert!(crate::vaapi::decoder(ffmpeg_next::codec::Id::HEVC).is_some());
-        assert!(crate::vaapi::VaDevice::open().is_some(), "no VA-API device");
+        assert!(ommata_player::vaapi::decoder(ffmpeg_next::codec::Id::HEVC).is_some());
+        assert!(
+            ommata_player::vaapi::VaDevice::open().is_some(),
+            "no VA-API device"
+        );
     }
 
     /// Needs an AV1-capable VA-API driver: cargo test --release av1 -- --ignored
@@ -1410,10 +1410,10 @@ mod tests {
     #[ignore]
     fn av1_decodes_on_the_gpu() {
         ffmpeg_next::init().unwrap();
-        let codec =
-            crate::vaapi::decoder(ffmpeg_next::codec::Id::AV1).expect("no AV1 VA-API decoder");
+        let codec = ommata_player::vaapi::decoder(ffmpeg_next::codec::Id::AV1)
+            .expect("no AV1 VA-API decoder");
         assert_eq!(codec.name(), "av1");
-        let device = crate::vaapi::VaDevice::open().expect("no VA-API device");
+        let device = ommata_player::vaapi::VaDevice::open().expect("no VA-API device");
         // Main profile, which every AV1-capable GPU decodes.
         assert!(device.display().can_decode(32), "GPU lacks AV1 decoding");
     }

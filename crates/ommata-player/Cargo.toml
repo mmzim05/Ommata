@@ -1,0 +1,26 @@
+[package]
+name = "ommata-player"
+version = "0.0.0"
+edition = "2024"
+description = "Ommata's headless player: video, audio, subtitles, waveform and thumbnails"
+license = "GPL-3.0-or-later"
+publish = false
+build = "../../build.rs"
+
+# Released with the app, not on its own.
+[package.metadata.release]
+release = false
+
+[dependencies]
+ommata-core.workspace = true
+ffmpeg-next.workspace = true
+emath.workspace = true
+cpal = "0.18"
+
+[features]
+# Link FFmpeg statically, as the app does (see the root Cargo.toml).
+default = ["static"]
+static = ["ffmpeg-next/static", "ommata-core/static"]
+
+[dev-dependencies]
+image.workspace = true

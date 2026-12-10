@@ -18,7 +18,7 @@ struct Painter {
 
 impl Painter {
     fn new() -> Self {
-        let (device, queue) = crate::gpu::headless();
+        let (device, queue) = ommata_render::gpu::headless();
         let renderer = egui_wgpu::Renderer::new(
             &device,
             wgpu::TextureFormat::Rgba8Unorm,
@@ -103,7 +103,7 @@ impl Painter {
         for id in &textures.free {
             self.renderer.free_texture(id);
         }
-        crate::gpu::read_texture(&self.device, &self.queue, &target)
+        ommata_render::gpu::read_texture(&self.device, &self.queue, &target)
     }
 }
 
@@ -164,7 +164,7 @@ fn page_screenshots() {
     // the installed fonts are listed.
     if let Ok(font) = std::env::var("OMMATA_SHOT_FONT") {
         app.settings.subtitle_font = font;
-        while crate::fonts::installed(&ctx).is_none() {
+        while ommata_ui::fonts::installed(&ctx).is_none() {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }

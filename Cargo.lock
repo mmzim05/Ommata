@@ -3057,18 +3057,62 @@ dependencies = [
 name = "ommata"
 version = "0.5.5"
 dependencies = [
- "cpal",
  "eframe",
- "fast_image_resize",
  "ffmpeg-next",
  "image",
- "pollster 0.4.0",
- "quick-xml",
- "rawler",
+ "ommata-core",
+ "ommata-player",
+ "ommata-render",
+ "ommata-ui",
  "rfd",
  "souvlaki",
  "trash",
  "wgpu",
+]
+
+[[package]]
+name = "ommata-core"
+version = "0.0.0"
+dependencies = [
+ "emath",
+ "fast_image_resize",
+ "ffmpeg-next",
+ "image",
+ "quick-xml",
+ "rawler",
+]
+
+[[package]]
+name = "ommata-player"
+version = "0.0.0"
+dependencies = [
+ "cpal",
+ "emath",
+ "ffmpeg-next",
+ "image",
+ "ommata-core",
+]
+
+[[package]]
+name = "ommata-render"
+version = "0.0.0"
+dependencies = [
+ "egui",
+ "egui-wgpu",
+ "ffmpeg-next",
+ "image",
+ "ommata-core",
+ "ommata-player",
+ "pollster 0.4.0",
+ "wgpu",
+]
+
+[[package]]
+name = "ommata-ui"
+version = "0.0.0"
+dependencies = [
+ "egui",
+ "ommata-core",
 ]
 
 [[package]]

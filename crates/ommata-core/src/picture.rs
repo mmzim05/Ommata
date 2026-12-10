@@ -2,7 +2,7 @@
 //! non-destructive rotate/flip/crop that is only baked into pixels on save.
 
 use crate::bitmap::Bitmap;
-use eframe::egui::{Pos2, Rect, pos2};
+use emath::{Pos2, Rect, pos2};
 use image::{DynamicImage, ImageDecoder, ImageReader};
 use std::path::Path;
 
@@ -781,9 +781,9 @@ mod raw_tests {
         let edit = super::Edit {
             turns: 1,
             flip: true,
-            crop: Some(eframe::egui::Rect::from_min_max(
-                eframe::egui::pos2(0.1, 0.2),
-                eframe::egui::pos2(0.7, 0.9),
+            crop: Some(emath::Rect::from_min_max(
+                emath::pos2(0.1, 0.2),
+                emath::pos2(0.7, 0.9),
             )),
         };
         let dst = std::env::var("OMMATA_TEST_DNG_OUT")

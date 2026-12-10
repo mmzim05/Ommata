@@ -2,15 +2,18 @@
 //! UI thread and a cpal output stream. The decoder sleeps on a condvar whenever
 //! its queues are full, so a paused video costs no CPU.
 
-use crate::bitmap::Bitmap;
 use crate::grain::Grain;
-use crate::lock;
-use crate::readahead::{self, Fill, ReadAhead};
 use crate::subtitle::{StreamDecoder, Subtitles};
 use crate::vaapi::{self, VaDevice, VaFrame};
-use crate::waker::Waker;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ffmpeg_next as ff;
+use ommata_core::bitmap::Bitmap;
+use ommata_core::ffmpeg::{
+    AudioConverter, Scaler, display_turns, start_time, to_bitmap, turn_image, video_stream,
+};
+use ommata_core::lock;
+use ommata_core::readahead::{self, Fill, ReadAhead};
+use ommata_core::waker::Waker;
 use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -1111,118 +1114,6 @@ fn start_audio(shared: &Arc<Shared>, rate: u32) -> Option<cpal::Stream> {
     Some(stream)
 }
 
-/// Media time of the first packet in seconds: streams' timestamps are offset
-/// by it, and every time this app shows starts at zero.
-pub fn start_time(input: &ff::format::context::Input) -> f64 {
-    // SAFETY: plain field read on a live, opened context.
-    let start = unsafe { (*input.as_ptr()).start_time };
-    if start == ff::ffi::AV_NOPTS_VALUE {
-        0.0
-    } else {
-        start as f64 / f64::from(ff::ffi::AV_TIME_BASE)
-    }
-}
-
-/// Frame converter to RGBA at display size. Uses swscale's frame API, which
-/// spreads the work over all cores (a 4K frame is too slow on one) and reads
-/// colour range/space from the frames themselves.
-pub struct Scaler(*mut ff::ffi::SwsContext);
-
-impl Scaler {
-    /// A bilinear converter using all cores; `None` if allocation fails.
-    pub fn new() -> Option<Self> {
-        // SAFETY: plain allocation; fields are set before first use and the
-        // context is freed in Drop.
-        unsafe {
-            let context = ff::ffi::sws_alloc_context();
-            if context.is_null() {
-                return None;
-            }
-            (*context).flags = ff::ffi::SwsFlags::SWS_BILINEAR as _;
-            (*context).threads = 0; // automatic
-            Some(Self(context))
-        }
-    }
-
-    /// Convert `src` into `dst` as RGBA at `width`×`height`; false on failure.
-    pub fn run(
-        &mut self,
-        src: &ff::frame::Video,
-        dst: &mut ff::frame::Video,
-        width: u32,
-        height: u32,
-    ) -> bool {
-        if dst.width() != width || dst.height() != height {
-            *dst = ff::frame::Video::new(ff::format::Pixel::RGBA, width, height);
-        }
-        // SAFETY: plain field reads and writes on valid frames. An HDR
-        // source with an SDR BT.709 output makes swscale tone-map it; SDR
-        // stays as it was, untagged, so its colours aren't converted.
-        unsafe {
-            use ff::ffi::{AVColorPrimaries, AVColorTransferCharacteristic as Trc};
-            let hdr = matches!(
-                (*src.as_ptr()).color_trc,
-                Trc::AVCOL_TRC_SMPTE2084 | Trc::AVCOL_TRC_ARIB_STD_B67
-            );
-            let frame = dst.as_mut_ptr();
-            (*frame).color_trc = if hdr {
-                Trc::AVCOL_TRC_BT709
-            } else {
-                Trc::AVCOL_TRC_UNSPECIFIED
-            };
-            (*frame).color_primaries = if hdr {
-                AVColorPrimaries::AVCOL_PRI_BT709
-            } else {
-                AVColorPrimaries::AVCOL_PRI_UNSPECIFIED
-            };
-        }
-        // SAFETY: both frames are valid; dst is allocated with matching size.
-        unsafe { ff::ffi::sws_scale_frame(self.0, dst.as_mut_ptr(), src.as_ptr()) >= 0 }
-    }
-}
-
-impl Drop for Scaler {
-    fn drop(&mut self) {
-        // SAFETY: frees the context from new().
-        unsafe { ff::ffi::sws_free_context(&mut self.0) };
-    }
-}
-
-/// Seek to the packet at or before `seconds` (with the start offset) when
-/// the video stream is discarded. A plain seek then goes by the audio stream, which a Matroska file's index (its
-/// cues, video keyframes only) doesn't cover, so FFmpeg would read every
-/// byte up to the target. Seeking by the video stream uses the index.
-pub fn seek_discarded(
-    input: &mut ff::format::context::Input,
-    seconds: f64,
-) -> Result<(), ff::Error> {
-    let video = input
-        .streams()
-        .best(ff::media::Type::Video)
-        .map(|stream| (stream.index(), f64::from(stream.time_base())));
-    let Some((index, time_base)) = video.filter(|(_, time_base)| *time_base > 0.0) else {
-        let target = (seconds * f64::from(ff::ffi::AV_TIME_BASE)) as i64;
-        return input.seek(target, ..target);
-    };
-    let target = (seconds / time_base) as i64;
-    // SAFETY: seeking an open context by one of its own streams.
-    let result = unsafe {
-        ff::ffi::avformat_seek_file(
-            input.as_mut_ptr(),
-            index as i32,
-            i64::MIN,
-            target,
-            target,
-            0,
-        )
-    };
-    if result < 0 {
-        Err(ff::Error::from(result))
-    } else {
-        Ok(())
-    }
-}
-
 /// Seek `input` to the keyframe at or before `time`. A failed seek leaves the
 /// demuxer where it was, which only delays the frame the caller waits for.
 /// Returns whether the seek happened.
@@ -1840,25 +1731,6 @@ fn scan_length(path: &std::path::Path, shared: &Shared, waker: &Waker) -> Result
 /// Frame steps per second for a file without video.
 const AUDIO_STEPS: f64 = 30.0;
 
-/// The video stream to play: not a cover picture (an MP3's or M4A's album
-/// art comes as a one-frame video stream), so such files play as audio.
-pub fn video_stream(input: &ff::format::context::Input) -> Option<ff::Stream<'_>> {
-    let picture = |stream: &ff::Stream| {
-        stream
-            .disposition()
-            .contains(ff::format::stream::Disposition::ATTACHED_PIC)
-    };
-    input
-        .streams()
-        .best(ff::media::Type::Video)
-        .filter(|stream| !picture(stream))
-        .or_else(|| {
-            input.streams().find(|stream| {
-                stream.parameters().medium() == ff::media::Type::Video && !picture(stream)
-            })
-        })
-}
-
 /// The audio stream being played, decoded to interleaved stereo f32.
 struct AudioTrack {
     decoder: ff::decoder::Audio,
@@ -1942,59 +1814,6 @@ pub fn poster(path: &std::path::Path, width: u32, height: u32) -> Option<Bitmap>
     let target = (u64::from(width) << 32) | u64::from(height);
     first_frame(&mut input, index, time_base, start_offset, target)
         .map(|(_, image)| turn_image(image, turns))
-}
-
-/// Quarter turns clockwise `stream` asks its picture to be shown at, from its
-/// display matrix (phones store portrait video sideways with one). Turns that
-/// aren't a quarter, and mirroring, are ignored.
-pub fn display_turns(stream: &ff::Stream) -> u8 {
-    // SAFETY: reads side data owned by the stream's codec parameters, which
-    // outlive this call; a display matrix is nine i32s.
-    let angle = unsafe {
-        let parameters = (*stream.as_ptr()).codecpar;
-        let side = ff::ffi::av_packet_side_data_get(
-            (*parameters).coded_side_data,
-            (*parameters).nb_coded_side_data,
-            ff::ffi::AVPacketSideDataType::AV_PKT_DATA_DISPLAYMATRIX,
-        );
-        if side.is_null() || (*side).size < 36 {
-            return 0;
-        }
-        ff::ffi::av_display_rotation_get((*side).data as *const i32)
-    };
-    if angle.is_finite() {
-        // The matrix holds the turn counter-clockwise.
-        ((-angle / 90.0).round() as i64).rem_euclid(4) as u8
-    } else {
-        0
-    }
-}
-
-/// `image` turned `turns` quarter turns clockwise.
-pub fn turn_image(image: Bitmap, turns: u8) -> Bitmap {
-    let [width, height] = image.size;
-    let turns = turns % 4;
-    if turns == 0 {
-        return image;
-    }
-    let size = if turns == 2 {
-        [width, height]
-    } else {
-        [height, width]
-    };
-    let mut pixels = Vec::with_capacity(image.pixels.len());
-    for y in 0..size[1] {
-        for x in 0..size[0] {
-            // Where the output pixel (x, y) comes from in the source.
-            let (from_x, from_y) = match turns {
-                1 => (y, height - 1 - x),
-                2 => (width - 1 - x, height - 1 - y),
-                _ => (width - 1 - y, x),
-            };
-            pixels.push(image.pixels[from_y * width + from_x]);
-        }
-    }
-    Bitmap::new(size, pixels)
 }
 
 /// Frame one from a quick slice-threaded decoder, scaled to fit the packed
@@ -2145,73 +1964,6 @@ fn scaled_size(width: u32, height: u32, target: u64) -> (u32, u32) {
     )
 }
 
-/// Give the frame the default layout for its channel count when the file
-/// doesn't specify one (common for PCM in camera MOVs): swresample rejects
-/// unspecified layouts, both when configured and per frame. Returns the layout.
-fn known_layout(frame: &mut ff::frame::Audio) -> ff::ChannelLayout {
-    if frame.channel_layout().bits() == 0 {
-        let channels = i32::from(frame.channels()).max(1);
-        frame.set_channel_layout(ff::ChannelLayout::default(channels));
-    }
-    frame.channel_layout()
-}
-
-/// Input format a resampler was built for: sample format, layout, rate.
-type AudioFormat = (ff::format::Sample, u64, u32);
-
-/// Converts decoded audio of any format to interleaved f32 in a fixed
-/// channel layout at the source rate. Rebuilt when the input format changes.
-pub struct AudioConverter {
-    layout: ff::ChannelLayout,
-    channels: usize,
-    resampler: Option<(ff::software::resampling::Context, AudioFormat)>,
-}
-
-impl AudioConverter {
-    /// A converter to `layout`, which has `channels` channels.
-    pub fn new(layout: ff::ChannelLayout, channels: usize) -> Self {
-        Self {
-            layout,
-            channels,
-            resampler: None,
-        }
-    }
-
-    /// The samples of `frame`, or `None` if its format can't be converted.
-    pub fn run(&mut self, frame: &mut ff::frame::Audio) -> Option<Vec<f32>> {
-        let layout = known_layout(frame);
-        let format = (frame.format(), layout.bits(), frame.rate());
-        if self
-            .resampler
-            .as_ref()
-            .is_none_or(|(_, current)| *current != format)
-        {
-            // Same rate in and out: the output device runs at the source rate.
-            self.resampler = ff::software::resampling::Context::get(
-                format.0,
-                layout,
-                format.2,
-                ff::format::Sample::F32(ff::format::sample::Type::Packed),
-                self.layout,
-                format.2,
-            )
-            .ok()
-            .map(|resampler| (resampler, format));
-        }
-        let (resampler, _) = self.resampler.as_mut()?;
-        let mut out = ff::frame::Audio::empty();
-        resampler.run(frame, &mut out).ok()?;
-        let bytes = &out.data(0)[..out.samples() * self.channels * 4];
-        let samples = bytes.as_chunks::<4>().0;
-        Some(
-            samples
-                .iter()
-                .map(|sample| f32::from_ne_bytes(*sample))
-                .collect(),
-        )
-    }
-}
-
 fn push_frame(shared: &Shared, frame: VideoFrame) {
     let mut state = lock(&shared.state);
     if frame.serial == state.serial && state.seek.is_none() {
@@ -2228,37 +1980,40 @@ fn push_audio(shared: &Shared, chunk: Chunk) {
     lock(&shared.audio.chunks).push_back(chunk);
 }
 
-/// Copy an RGBA frame from the scaler into a bitmap. swscale's RGBA output
-/// is opaque, so it is already premultiplied.
-pub fn to_bitmap(frame: &ff::frame::Video) -> Bitmap {
-    let (width, height) = (frame.width() as usize, frame.height() as usize);
-    let stride = frame.stride(0);
-    let data = frame.data(0);
-    let mut pixels = vec![[0, 0, 0, 255]; width * height];
-    for (dst, src) in pixels.chunks_exact_mut(width).zip(data.chunks(stride)) {
-        dst.copy_from_slice(src[..width * 4].as_chunks::<4>().0);
-    }
-    Bitmap::new([width, height], pixels)
-}
-
 #[cfg(test)]
 mod tests {
-    use crate::gpu::{self, Gpu};
-    use crate::lock;
-    use crate::screen::{VideoView, waker};
-    use std::cell::RefCell;
+    use super::{Screen, Texture};
+    use crate::vaapi::VaFrame;
+    use ommata_core::bitmap::Bitmap;
+    use ommata_core::lock;
+    use ommata_core::waker::Waker;
 
-    thread_local! {
-        /// GPU path for this test thread, with OMMATA_TEST_GPU=1.
-        static GPU: RefCell<Option<Gpu>> = const { RefCell::new(None) };
-        /// What the player last drew, on the GPU path.
-        static VIEW: RefCell<VideoView> = RefCell::new(VideoView::default());
+    /// A screen that draws nothing: the CPU path keeps its last frame in the
+    /// player (`last_cpu`). The GPU path is tested in `ommata-render`.
+    struct CpuScreen;
+
+    impl Screen for CpuScreen {
+        fn show_image(&mut self, _image: &Bitmap) {}
+
+        fn show_surface(&mut self, _frame: VaFrame) -> Result<(), String> {
+            Err("tests have no GPU".into())
+        }
+
+        fn show_texture(&mut self, _texture: &Texture) {}
+
+        fn new_texture(&mut self, _width: u32, _height: u32) -> Result<(Texture, usize), String> {
+            Err("tests have no GPU".into())
+        }
+
+        fn convert(&mut self, _frame: VaFrame, _target: &Texture) -> Result<(), String> {
+            Err("tests have no GPU".into())
+        }
+
+        fn gpu_failed(&mut self) {}
     }
 
-    fn update(ctx: &eframe::egui::Context, player: &mut super::Player) {
-        GPU.with_borrow_mut(|gpu| {
-            VIEW.with_borrow_mut(|view| player.update(&mut view.screen(ctx, gpu.as_mut())));
-        });
+    fn update(player: &mut super::Player) {
+        player.update(&mut CpuScreen);
     }
 
     /// Every file in a folder of audio samples opens without video, plays,
@@ -2269,7 +2024,6 @@ mod tests {
     fn plays_audio_files() {
         let dir = std::env::var("OMMATA_TEST_AUDIO_DIR").unwrap();
         ffmpeg_next::init().unwrap();
-        let ctx = eframe::egui::Context::default();
         let mut files: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -2278,12 +2032,12 @@ mod tests {
         let mut failed = Vec::new();
         for path in files {
             let name = path.file_name().unwrap().to_string_lossy().to_string();
-            let mut player = super::Player::open(path, &waker(&ctx), false);
+            let mut player = super::Player::open(path, &Waker::silent(), false);
             player.muted = true;
             let started = std::time::Instant::now();
             while player.info.is_none() && player.error.is_none() && started.elapsed().as_secs() < 5
             {
-                update(&ctx, &mut player);
+                update(&mut player);
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             let result = (|| {
@@ -2293,7 +2047,7 @@ mod tests {
                 if player.has_video() {
                     return Err("opened as video".into());
                 }
-                pump(&ctx, &mut player, 1.0);
+                pump(&mut player, 1.0);
                 // Lengths the container doesn't give are counted meanwhile.
                 let duration = player.duration();
                 let played = player.shared.audio.pos();
@@ -2310,7 +2064,7 @@ mod tests {
                             player.position
                         ));
                     }
-                    pump(&ctx, &mut player, 0.05);
+                    pump(&mut player, 0.05);
                 }
                 Ok(format!(
                     "{duration:.2}s, {} Hz",
@@ -2334,11 +2088,10 @@ mod tests {
     fn first_frame() {
         let path = std::path::PathBuf::from(std::env::var("OMMATA_TEST_VIDEO").unwrap());
         ffmpeg_next::init().unwrap();
-        let ctx = eframe::egui::Context::default();
-        let mut player = super::Player::open(path, &waker(&ctx), false);
+        let mut player = super::Player::open(path, &Waker::silent(), false);
         let started = std::time::Instant::now();
         while !player.has_frame() && player.error.is_none() && started.elapsed().as_secs() < 5 {
-            update(&ctx, &mut player);
+            update(&mut player);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(player.error.is_none(), "{:?}", player.error);
@@ -2352,27 +2105,19 @@ mod tests {
         assert!(player.has_frame(), "no frame decoded");
     }
 
-    fn open_test_player() -> (eframe::egui::Context, super::Player) {
+    fn open_test_player() -> super::Player {
         let path = std::path::PathBuf::from(std::env::var("OMMATA_TEST_VIDEO").unwrap());
         ffmpeg_next::init().unwrap();
-        let ctx = eframe::egui::Context::default();
-        if std::env::var_os("OMMATA_TEST_GPU").is_some() {
-            let (device, queue) = gpu::headless();
-            let mut gpu = Gpu::new(device, queue, None).expect("GPU video path");
-            gpu.register();
-            GPU.set(Some(gpu));
-        }
-        let use_gpu = GPU.with_borrow(Option::is_some);
-        let player = super::Player::open(path, &waker(&ctx), use_gpu);
+        let player = super::Player::open(path, &Waker::silent(), false);
         // A large window on this HiDPI screen, in physical pixels.
         player.set_target(2800, 1600);
-        (ctx, player)
+        player
     }
 
-    fn pump(ctx: &eframe::egui::Context, player: &mut super::Player, secs: f64) {
+    fn pump(player: &mut super::Player, secs: f64) {
         let started = std::time::Instant::now();
         while started.elapsed().as_secs_f64() < secs {
-            update(ctx, player);
+            update(player);
             std::thread::sleep(std::time::Duration::from_millis(4));
         }
     }
@@ -2390,14 +2135,14 @@ mod tests {
             .ok()
             .and_then(|secs| secs.parse().ok())
             .unwrap_or(20.0);
-        let (ctx, mut player) = open_test_player();
+        let mut player = open_test_player();
         player.muted = true;
         let started = std::time::Instant::now();
         let (mut last_pts, mut last_change) = (f64::NAN, started);
         let (mut freezes, mut frozen, mut buffering) = (Vec::new(), 0.0, 0.0);
         let mut tick = started;
         while started.elapsed().as_secs_f64() < secs && !player.at_end() {
-            update(&ctx, &mut player);
+            update(&mut player);
             let now = std::time::Instant::now();
             if player.buffering().is_some() {
                 buffering += (now - tick).as_secs_f64();
@@ -2425,33 +2170,20 @@ mod tests {
     }
 
     /// The frame shown after an exact seek is the one FFmpeg decodes for that
-    /// time, with matching colours (GPU path with OMMATA_TEST_GPU=1).
+    /// time, with matching colours (CPU path; the GPU path is tested in
+    /// `ommata-render`).
     /// OMMATA_TEST_VIDEO=clip.mp4 cargo test --release seek_frame -- --ignored --nocapture
     #[test]
     #[ignore]
     fn seek_frame_matches_ffmpeg() {
-        let (ctx, mut player) = open_test_player();
-        pump(&ctx, &mut player, 0.5);
+        let mut player = open_test_player();
+        pump(&mut player, 0.5);
         player.set_paused(true);
         player.seek(2.0, true);
-        pump(&ctx, &mut player, 1.5);
-        let gpu_frame = GPU.with_borrow(|gpu| gpu.as_ref().map(Gpu::read_screen));
-        let (pixels, [width, height]) = match gpu_frame {
-            Some(frame) => {
-                let screen = eframe::egui::TextureId::User(0);
-                assert_eq!(
-                    VIEW.with_borrow(VideoView::texture),
-                    Some(screen),
-                    "frame wasn't drawn on the GPU"
-                );
-                frame
-            }
-            None => {
-                let image = player.last_cpu.clone().expect("no CPU frame shown");
-                let size = [image.size[0] as u32, image.size[1] as u32];
-                (image.pixels.iter().flatten().copied().collect(), size)
-            }
-        };
+        pump(&mut player, 1.5);
+        let image = player.last_cpu.clone().expect("no CPU frame shown");
+        let [width, height] = [image.size[0] as u32, image.size[1] as u32];
+        let pixels: Vec<u8> = image.pixels.iter().flatten().copied().collect();
         let path = std::env::var("OMMATA_TEST_VIDEO").unwrap();
         let reference = std::process::Command::new("ffmpeg")
             .args([
@@ -2486,35 +2218,8 @@ mod tests {
         );
         assert!(
             mean < 4.0,
-            "GPU colours differ from FFmpeg by {mean:.2} on average"
+            "colours differ from FFmpeg by {mean:.2} on average"
         );
-    }
-
-    /// An HDR frame drawn (on the GPU path with OMMATA_TEST_GPU=1), tone-mapped
-    /// to SDR, saved as a PNG
-    /// to look at: OMMATA_TEST_GPU=1 OMMATA_TEST_VIDEO=hdr.mkv OMMATA_TEST_AT=600
-    /// OMMATA_TEST_DUMP=dir cargo test --release hdr_frame -- --ignored
-    #[test]
-    #[ignore]
-    fn hdr_frame() {
-        let at: f64 = std::env::var("OMMATA_TEST_AT").unwrap().parse().unwrap();
-        let dir = std::path::PathBuf::from(std::env::var_os("OMMATA_TEST_DUMP").unwrap());
-        let (ctx, mut player) = open_test_player();
-        pump(&ctx, &mut player, 0.5);
-        player.set_paused(true);
-        player.seek(at, true);
-        pump(&ctx, &mut player, 3.0);
-        let (pixels, [width, height]) = GPU
-            .with_borrow(|gpu| gpu.as_ref().map(Gpu::read_screen))
-            .unwrap_or_else(|| {
-                let image = player.last_cpu.clone().expect("no CPU frame shown");
-                let size = [image.size[0] as u32, image.size[1] as u32];
-                (image.pixels.iter().flatten().copied().collect(), size)
-            });
-        // The video shader draws the frame's top row first, so the rows the GPU
-        // reads back are already top-down.
-        let image = image::RgbaImage::from_raw(width, height, pixels).unwrap();
-        image.save(dir.join("hdr.png")).unwrap();
     }
 
     /// Playback must advance on its own (regression: the clock never started
@@ -2522,13 +2227,13 @@ mod tests {
     #[test]
     #[ignore]
     fn plays_without_pause_toggle() {
-        let (ctx, mut player) = open_test_player();
+        let mut player = open_test_player();
         let started = std::time::Instant::now();
         while !player.has_frame() && started.elapsed().as_secs() < 5 {
-            pump(&ctx, &mut player, 0.01);
+            pump(&mut player, 0.01);
         }
         let start = player.position;
-        pump(&ctx, &mut player, 1.5);
+        pump(&mut player, 1.5);
         let audio = player.shared.audio.pos();
         eprintln!(
             "first frame after {:?}; advanced {:.2}s in 1.5s; audio clock {audio:.2}",
@@ -2546,16 +2251,16 @@ mod tests {
     #[test]
     #[ignore]
     fn scrub_shows_frames_and_settles() {
-        let (ctx, mut player) = open_test_player();
-        pump(&ctx, &mut player, 0.5);
+        let mut player = open_test_player();
+        pump(&mut player, 0.5);
         player.set_paused(true);
         let mut seen = std::collections::HashSet::new();
         for i in 0..60 {
             player.scrub(0.5 + i as f64 * 0.05);
-            pump(&ctx, &mut player, 0.02);
+            pump(&mut player, 0.02);
             seen.insert((player.frame_pts * 1000.0) as i64);
         }
-        pump(&ctx, &mut player, 1.0);
+        pump(&mut player, 1.0);
         eprintln!(
             "distinct frames while dragging: {}, on screen {:.3}",
             seen.len(),
@@ -2563,7 +2268,7 @@ mod tests {
         );
         assert!(seen.len() > 5, "drag showed only {} frames", seen.len());
         // Give a slow (long-GOP 4K) decode time to land on the last target.
-        pump(&ctx, &mut player, 1.5);
+        pump(&mut player, 1.5);
         eprintln!("settled on {:.3}", player.frame_pts);
         assert!(
             (player.frame_pts - 3.45).abs() < 0.05,
@@ -2573,9 +2278,9 @@ mod tests {
         // Dragging back must seek back, not continue forward.
         for i in 0..10 {
             player.scrub(3.0 - i as f64 * 0.2);
-            pump(&ctx, &mut player, 0.02);
+            pump(&mut player, 0.02);
         }
-        pump(&ctx, &mut player, 3.0);
+        pump(&mut player, 3.0);
         eprintln!("after dragging back: {:.3}", player.frame_pts);
 
         assert!(
@@ -2591,7 +2296,7 @@ mod tests {
         while start_offset.elapsed().as_secs() < 5
             && (player.frame_pts - (before + 1.7)).abs() > 0.02
         {
-            pump(&ctx, &mut player, 0.002);
+            pump(&mut player, 0.002);
             if first.is_none() && player.frame_pts != before {
                 first = Some(start_offset.elapsed());
             }
@@ -2601,7 +2306,7 @@ mod tests {
         player.scrub(before + 0.9);
         let mut first_back = None;
         while t1.elapsed().as_secs() < 5 && (player.frame_pts - (before + 0.9)).abs() > 0.02 {
-            pump(&ctx, &mut player, 0.002);
+            pump(&mut player, 0.002);
             if first_back.is_none() && (player.frame_pts - (before + 1.7)).abs() > 0.02 {
                 first_back = Some(t1.elapsed());
             }
@@ -2618,10 +2323,10 @@ mod tests {
     #[test]
     #[ignore]
     fn bench_drag() {
-        let (ctx, mut player) = open_test_player();
-        pump(&ctx, &mut player, 0.6);
+        let mut player = open_test_player();
+        pump(&mut player, 0.6);
         player.set_paused(true);
-        pump(&ctx, &mut player, 0.2);
+        pump(&mut player, 0.2);
         let duration = player.duration();
         let base = (duration * 0.3).min(4.0);
         // A click far away first (timed on its own), then drags from there.
@@ -2633,7 +2338,7 @@ mod tests {
             && !lock(&player.shared.cache).covers(base, Some(player.frame_pts))
             && started.elapsed().as_secs() < 10
         {
-            pump(&ctx, &mut player, 0.001);
+            pump(&mut player, 0.001);
             if first.is_none() && player.frame_pts != start_pts {
                 first = Some(started.elapsed());
             }
@@ -2670,7 +2375,7 @@ mod tests {
                 player.scrub(target);
                 let tick = std::time::Instant::now();
                 while tick.elapsed().as_millis() < 16 {
-                    update(&ctx, &mut player);
+                    update(&mut player);
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
                 errors.push((player.frame_pts - target).abs());
@@ -2692,7 +2397,7 @@ mod tests {
         player.scrub(target);
         let started = std::time::Instant::now();
         while (player.frame_pts - target).abs() > 0.02 && started.elapsed().as_secs() < 10 {
-            pump(&ctx, &mut player, 0.002);
+            pump(&mut player, 0.002);
         }
         let mean = total.iter().sum::<f64>() / total.len() as f64;
         eprintln!(

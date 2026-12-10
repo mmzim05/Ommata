@@ -2,11 +2,11 @@
 //! at or before the hovered time, like YouTube's storyboard previews. Only
 //! keyframes are decoded (one packet each), so it stays fast on long-GOP 4K.
 
-use crate::bitmap::Bitmap;
-use crate::lock;
-use crate::video::{Scaler, start_time, video_stream};
-use crate::waker::Waker;
 use ffmpeg_next as ff;
+use ommata_core::bitmap::Bitmap;
+use ommata_core::ffmpeg::{Scaler, start_time, video_stream};
+use ommata_core::lock;
+use ommata_core::waker::Waker;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -123,7 +123,7 @@ fn run(
     let start_offset = start_time(&input);
     let stream = video_stream(&input).ok_or(ff::Error::StreamNotFound)?;
     let (video_index, time_base) = (stream.index(), f64::from(stream.time_base()));
-    let turns = crate::video::display_turns(&stream);
+    let turns = ommata_core::ffmpeg::display_turns(&stream);
     // Slice threads, not frame threads: frame threading would hold the one
     // frame back, while camera files split each frame into slices that decode
     // in parallel (about 6x faster on a 4K keyframe).
@@ -181,8 +181,8 @@ fn run(
         let scaled = (f64::from(WIDTH) * f64::from(height) / f64::from(width)).round() as u32;
         let thumb_height = scaled.max(2) & !1;
         if scaler.run(&frame, &mut rgba, WIDTH, thumb_height) {
-            let image = Arc::new(crate::video::turn_image(
-                crate::video::to_bitmap(&rgba),
+            let image = Arc::new(ommata_core::ffmpeg::turn_image(
+                ommata_core::ffmpeg::to_bitmap(&rgba),
                 turns,
             ));
             if sender.send((time, keyframe.max(0.0), image)).is_err() {

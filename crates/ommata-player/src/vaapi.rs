@@ -16,7 +16,7 @@ unsafe impl Send for VaDisplay {}
 impl VaDisplay {
     /// Whether the driver decodes the VAProfile `profile`; a profile the
     /// GPU only encodes has no VLD (decode) entry point.
-    pub(crate) fn can_decode(self, profile: i32) -> bool {
+    pub fn can_decode(self, profile: i32) -> bool {
         const VA_ENTRYPOINT_VLD: i32 = 1;
         // SAFETY: libva fills at most vaMaxNumEntrypoints() entries.
         unsafe {
@@ -34,39 +34,39 @@ const VA_STATUS_SUCCESS: i32 = 0;
 const VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2: u32 = 0x4000_0000;
 const VA_EXPORT_SURFACE_READ_ONLY: u32 = 0x0001;
 const VA_EXPORT_SURFACE_SEPARATE_LAYERS: u32 = 0x0004;
-pub(crate) const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
+pub const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 /// DRM fourcc "R16 ": the 16-bit luma plane of P010 and P012 surfaces.
-pub(crate) const DRM_FORMAT_R16: u32 = 0x2036_3152;
+pub const DRM_FORMAT_R16: u32 = 0x2036_3152;
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
-pub(crate) struct DrmObject {
-    pub(crate) fd: i32,
-    pub(crate) size: u32,
-    pub(crate) modifier: u64,
+pub struct DrmObject {
+    pub fd: i32,
+    pub size: u32,
+    pub modifier: u64,
 }
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
-pub(crate) struct DrmLayer {
-    pub(crate) drm_format: u32,
-    pub(crate) num_planes: u32,
-    pub(crate) object_index: [u32; 4],
-    pub(crate) offset: [u32; 4],
-    pub(crate) pitch: [u32; 4],
+pub struct DrmLayer {
+    pub drm_format: u32,
+    pub num_planes: u32,
+    pub object_index: [u32; 4],
+    pub offset: [u32; 4],
+    pub pitch: [u32; 4],
 }
 
 /// libva's VADRMPRIMESurfaceDescriptor.
 #[repr(C)]
 #[derive(Default)]
-pub(crate) struct DrmDescriptor {
-    pub(crate) fourcc: u32,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) num_objects: u32,
-    pub(crate) objects: [DrmObject; 4],
-    pub(crate) num_layers: u32,
-    pub(crate) layers: [DrmLayer; 4],
+pub struct DrmDescriptor {
+    pub fourcc: u32,
+    pub width: u32,
+    pub height: u32,
+    pub num_objects: u32,
+    pub objects: [DrmObject; 4],
+    pub num_layers: u32,
+    pub layers: [DrmLayer; 4],
 }
 
 #[link(name = "va")]
@@ -266,18 +266,18 @@ impl VaFrame {
     }
 
     /// The decoded frame, for its colour description and size.
-    pub(crate) fn video(&self) -> &ff::frame::Video {
+    pub fn video(&self) -> &ff::frame::Video {
         &self.frame
     }
 
     /// The film grain to add while drawing, if the stream has any.
-    pub(crate) fn grain(&self) -> Option<&Grain> {
+    pub fn grain(&self) -> Option<&Grain> {
         self.grain.as_deref()
     }
 
     /// Export the surface as DMA-BUF planes. The caller owns the file
     /// descriptors in the result.
-    pub(crate) fn export(&self) -> Result<DrmDescriptor, String> {
+    pub fn export(&self) -> Result<DrmDescriptor, String> {
         let mut descriptor = DrmDescriptor::default();
         // SAFETY: the surface is alive while `self` is; libva fills the
         // descriptor and hands us ownership of its file descriptors.

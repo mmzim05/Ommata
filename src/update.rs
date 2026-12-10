@@ -103,11 +103,11 @@ impl Updater {
     }
 
     pub fn state(&self) -> State {
-        crate::lock(&self.state).clone()
+        ommata_core::lock(&self.state).clone()
     }
 
     fn set(&self, state: State) {
-        *crate::lock(&self.state) = state;
+        *ommata_core::lock(&self.state) = state;
         self.ctx.request_repaint();
     }
 

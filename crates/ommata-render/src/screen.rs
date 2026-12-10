@@ -2,13 +2,13 @@
 //! decoders produce into egui textures, and draws the player's frames
 //! through its `Screen` trait.
 
-use crate::bitmap::Bitmap;
 use crate::gpu::Gpu;
-use crate::preview::Thumb;
-use crate::vaapi::VaFrame;
-use crate::video::{Player, Screen, Texture};
-use crate::waker::Waker;
-use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureId, TextureOptions, Vec2};
+use egui::{self, Color32, ColorImage, TextureHandle, TextureId, TextureOptions, Vec2};
+use ommata_core::bitmap::Bitmap;
+use ommata_core::waker::Waker;
+use ommata_player::preview::Thumb;
+use ommata_player::vaapi::VaFrame;
+use ommata_player::video::{Player, Screen, Texture};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -147,6 +147,7 @@ impl Screen for ViewScreen<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ommata_player::video::Player;
 
     #[test]
     fn premultiplied_like_egui() {
@@ -158,5 +159,113 @@ mod tests {
                 assert_eq!(color_image(bitmap).pixels[0], expected, "{value} {alpha}");
             }
         }
+    }
+
+    /// The GPU path with a real device: the player, its screen and the egui
+    /// context it draws on.
+    struct Rig {
+        ctx: egui::Context,
+        gpu: crate::gpu::Gpu,
+        view: VideoView,
+        player: Player,
+    }
+
+    impl Rig {
+        fn open() -> Self {
+            let path = std::path::PathBuf::from(std::env::var("OMMATA_TEST_VIDEO").unwrap());
+            ffmpeg_next::init().unwrap();
+            let ctx = egui::Context::default();
+            let (device, queue) = crate::gpu::headless();
+            let mut gpu = crate::gpu::Gpu::new(device, queue, None).expect("GPU video path");
+            gpu.register();
+            let player = Player::open(path, &waker(&ctx), true);
+            // A large window on this HiDPI screen, in physical pixels.
+            player.set_target(2800, 1600);
+            Self {
+                ctx,
+                gpu,
+                view: VideoView::default(),
+                player,
+            }
+        }
+
+        fn pump(&mut self, secs: f64) {
+            let started = std::time::Instant::now();
+            while started.elapsed().as_secs_f64() < secs {
+                let mut screen = self.view.screen(&self.ctx, Some(&mut self.gpu));
+                self.player.update(&mut screen);
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+        }
+    }
+
+    /// The frame shown after an exact seek is the one FFmpeg decodes for that
+    /// time, with matching colours:
+    /// OMMATA_TEST_VIDEO=clip.mp4 cargo test --release gpu_seek_frame -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn gpu_seek_frame_matches_ffmpeg() {
+        let mut rig = Rig::open();
+        rig.pump(0.5);
+        rig.player.set_paused(true);
+        rig.player.seek(2.0, true);
+        rig.pump(1.5);
+        assert_eq!(
+            rig.view.texture(),
+            Some(egui::TextureId::User(0)),
+            "frame wasn't drawn on the GPU"
+        );
+        let (pixels, [width, height]) = rig.gpu.read_screen();
+        let path = std::env::var("OMMATA_TEST_VIDEO").unwrap();
+        let reference = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-ss",
+                &format!("{:.6}", rig.player.frame_pts - 0.001),
+            ])
+            .args(["-i", &path, "-frames:v", "1", "-vf"])
+            .arg(format!("scale={width}:{height}:flags=bilinear"))
+            .args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"])
+            .output()
+            .unwrap()
+            .stdout;
+        assert_eq!(reference.len(), pixels.len(), "reference frame size");
+        let difference: u64 = pixels
+            .iter()
+            .zip(&reference)
+            .enumerate()
+            .filter(|(index, _)| index % 4 != 3)
+            .map(|(_, (gpu, cpu))| u64::from(gpu.abs_diff(*cpu)))
+            .sum();
+        let mean = difference as f64 / (pixels.len() / 4 * 3) as f64;
+        eprintln!(
+            "{width}x{height} at {:.3}: mean difference {mean:.2}",
+            rig.player.frame_pts
+        );
+        assert!(
+            mean < 4.0,
+            "GPU colours differ from FFmpeg by {mean:.2} on average"
+        );
+    }
+
+    /// An HDR frame drawn on the GPU, tone-mapped to SDR, saved as a PNG to
+    /// look at: OMMATA_TEST_VIDEO=hdr.mkv OMMATA_TEST_AT=600
+    /// OMMATA_TEST_DUMP=dir cargo test --release hdr_frame -- --ignored
+    #[test]
+    #[ignore]
+    fn hdr_frame() {
+        let at: f64 = std::env::var("OMMATA_TEST_AT").unwrap().parse().unwrap();
+        let dir = std::path::PathBuf::from(std::env::var_os("OMMATA_TEST_DUMP").unwrap());
+        let mut rig = Rig::open();
+        rig.pump(0.5);
+        rig.player.set_paused(true);
+        rig.player.seek(at, true);
+        rig.pump(3.0);
+        let (pixels, [width, height]) = rig.gpu.read_screen();
+        // The video shader draws the frame's top row first, so the rows the GPU
+        // reads back are already top-down.
+        let image = image::RgbaImage::from_raw(width, height, pixels).unwrap();
+        image.save(dir.join("hdr.png")).unwrap();
     }
 }

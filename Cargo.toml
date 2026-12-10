@@ -17,27 +17,46 @@ pre-release-replacements = [
   { file = "CHANGELOG.md", search = "\\[Unreleased\\]: .*", replace = "[Unreleased]: https://github.com/mmzim05/Ommata/compare/{{tag_name}}...HEAD\n[{{version}}]: https://github.com/mmzim05/Ommata/releases/tag/{{tag_name}}", exactly = 1 },
 ]
 
-[dependencies]
-eframe = { version = "0.37", default-features = false, features = ["wgpu_no_default_features", "wayland", "x11", "default_fonts", "accesskit"] }
-# Vulkan only; `wgpu::hal` imports VA-API's DMA-BUFs for zero-copy video (src/gpu.rs).
+[workspace]
+members = ["crates/*"]
+# A plain `cargo build` or `cargo test` covers every crate.
+default-members = [".", "crates/ommata-core", "crates/ommata-player", "crates/ommata-render", "crates/ommata-ui"]
+resolver = "3"
+
+# Versions and features of the dependencies the crates share.
+[workspace.dependencies]
+eframe = { version = "0.37", default-features = false }
+emath = "0.37"
+egui = { version = "0.37", default-features = false }
+egui-wgpu = { version = "0.37", default-features = false }
+# Vulkan only; `wgpu::hal` imports VA-API's DMA-BUFs for zero-copy video
+# (crates/ommata-render/src/gpu.rs).
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan"] }
-# Waits on wgpu's error scopes and, in tests, its device requests.
-pollster = "0.4"
 ffmpeg-next = { version = "9", default-features = false, features = ["codec", "format", "software-resampling", "software-scaling"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff", "bmp", "gif"] }
-cpal = "0.18"
+ommata-core = { path = "crates/ommata-core", default-features = false }
+ommata-player = { path = "crates/ommata-player", default-features = false }
+ommata-render = { path = "crates/ommata-render", default-features = false }
+ommata-ui = { path = "crates/ommata-ui", default-features = false }
+
+[dependencies]
+ommata-core.workspace = true
+ommata-player.workspace = true
+ommata-render.workspace = true
+ommata-ui.workspace = true
+eframe = { workspace = true, features = ["wgpu_no_default_features", "wayland", "x11", "default_fonts", "accesskit"] }
+wgpu.workspace = true
+ffmpeg-next.workspace = true
+image.workspace = true
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 trash = "5"
-rawler = "0.8.0"
-fast_image_resize = { version = "6.1.0", features = ["image", "rayon"] }
-quick-xml = "0.41"
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
 
 [features]
 # Link the minimal FFmpeg from scripts/build-ffmpeg.sh statically (single binary).
 # For development against the system FFmpeg: FFMPEG_DIR=/usr cargo run --no-default-features
 default = ["static"]
-static = ["ffmpeg-next/static"]
+static = ["ffmpeg-next/static", "ommata-core/static", "ommata-player/static", "ommata-render/static"]
 
 [profile.release]
 lto = "fat"

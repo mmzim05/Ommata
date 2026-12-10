@@ -42,7 +42,7 @@ pub fn read(path: &Path) -> Result<crate::picture::Read, String> {
             .map_err(|error| error.to_string())?;
         decoders.push((tile.stream, decoder));
     }
-    let mut scaler = crate::video::Scaler::new().ok_or("can't allocate a pixel converter")?;
+    let mut scaler = crate::ffmpeg::Scaler::new().ok_or("can't allocate a pixel converter")?;
     let (mut frame, mut rgba) = (ff::frame::Video::empty(), ff::frame::Video::empty());
     let mut place = |index: usize, frame: &ff::frame::Video| -> Result<(), String> {
         if !scaler.run(frame, &mut rgba, frame.width(), frame.height()) {

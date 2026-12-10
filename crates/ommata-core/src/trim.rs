@@ -12,7 +12,7 @@
 //! lasts a few milliseconds, so the cut lands within one of the in point,
 //! never after it.
 
-use crate::video::{display_turns, start_time, video_stream};
+use crate::ffmpeg::{display_turns, start_time, video_stream};
 use ffmpeg_next as ff;
 use std::path::Path;
 use std::sync::Arc;
@@ -1181,7 +1181,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let turns_of = |path: &std::path::Path| {
             let input = super::ff::format::input(path).unwrap();
-            crate::video::display_turns(&super::video_stream(&input).unwrap())
+            crate::ffmpeg::display_turns(&crate::ffmpeg::video_stream(&input).unwrap())
         };
         let mut failed = Vec::new();
         // (name, codec, turn already in the file in ffmpeg's counter-clockwise degrees)

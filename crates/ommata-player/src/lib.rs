@@ -1,0 +1,10 @@
+//! Ommata's player: decodes video, audio, subtitles, waveforms and hover
+//! thumbnails, and hands the frames to whatever draws them (see
+//! `video::Screen`). It needs no window and no UI toolkit.
+
+pub mod grain;
+pub mod preview;
+pub mod subtitle;
+pub mod vaapi;
+pub mod video;
+pub mod waveform;

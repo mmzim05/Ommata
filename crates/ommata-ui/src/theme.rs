@@ -1,7 +1,7 @@
 //! Colors from the active Omarchy theme, falling back to egui's system-following
 //! default. The theme file is watched so `omarchy theme set` restyles a running app.
 
-use eframe::egui::{self, Color32, Visuals};
+use egui::{self, Color32, Visuals};
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 

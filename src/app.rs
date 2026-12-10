@@ -1,32 +1,32 @@
 //! Window, input, and the save flow. Edits stay in memory per file until the user
 //! saves (overwrite in place) or saves a copy (`name-edit.ext`).
 
-use crate::bitmap::Bitmap;
-use crate::crop::{ASPECTS, CropTool};
-use crate::crop_ui::{self, CropChoice, EditAction, EditTips};
-use crate::fonts;
-use crate::gpu::Gpu;
-use crate::keys::{self, Action, Chord, Keymap};
-use crate::library::{self, Kind};
 use crate::media::{self, MediaKeys};
-use crate::picture::{self, Decoded, Edit};
-use crate::readahead;
-use crate::screen::{self, VideoView};
-use crate::settings::Settings;
-use crate::sidecar::{self, Meta};
-use crate::subtitle;
-use crate::tags::{self, Filter};
-use crate::theme::{Theme, lerp};
-use crate::trim::{self, Progress};
 use crate::update::{self, Updater};
-use crate::video::{self, Player};
-use crate::waveform::Waveform;
-use crate::widgets::{
-    ICON_SIZE, Icon, filled_button, focus_ring, hand, icon, icon_button, icon_toggle, paint_icon,
-};
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Id, Key, Mesh, Pos2, Rect,
     Sense, Shape, Stroke, TextureHandle, TextureOptions, Vec2, pos2, vec2,
+};
+use ommata_core::bitmap::Bitmap;
+use ommata_core::crop::{ASPECTS, CropTool};
+use ommata_core::library::{self, Kind};
+use ommata_core::picture::{self, Decoded, Edit};
+use ommata_core::readahead;
+use ommata_core::sidecar::{self, Meta};
+use ommata_core::trim::{self, Progress};
+use ommata_player::subtitle;
+use ommata_player::video::{self, Player};
+use ommata_player::waveform::Waveform;
+use ommata_render::gpu::Gpu;
+use ommata_render::screen::{self, VideoView};
+use ommata_ui::crop_ui::{self, CropChoice, EditAction, EditTips};
+use ommata_ui::fonts;
+use ommata_ui::keys::{self, Action, Chord, Keymap};
+use ommata_ui::settings::Settings;
+use ommata_ui::tags::{self, Filter};
+use ommata_ui::theme::{Theme, lerp};
+use ommata_ui::widgets::{
+    ICON_SIZE, Icon, filled_button, focus_ring, hand, icon, icon_button, icon_toggle, paint_icon,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -2174,12 +2174,12 @@ impl App {
             let mut parts = Vec::new();
             for (index, part) in cue.parts.iter().enumerate() {
                 match part {
-                    crate::subtitle::Part::Bitmap { image, rect } => {
+                    ommata_player::subtitle::Part::Bitmap { image, rect } => {
                         let min = frame.min + (offset + rect.min.to_vec2() * to_video) * to_screen;
                         let shown = Rect::from_min_size(min, rect.size() * to_video * to_screen);
                         parts.push((index, image, shown));
                     }
-                    crate::subtitle::Part::Text(text) => lines.push(text.as_str()),
+                    ommata_player::subtitle::Part::Text(text) => lines.push(text.as_str()),
                 }
             }
             let Some(union) = parts
@@ -2675,7 +2675,7 @@ impl App {
         ui: &mut egui::Ui,
         path: &Path,
         dirty: bool,
-        palette: &crate::theme::Palette,
+        palette: &ommata_ui::theme::Palette,
     ) {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let short = ellipsize(&name, 48);
@@ -2756,7 +2756,7 @@ impl App {
         ctx: &egui::Context,
         ui: &mut egui::Ui,
         kind: Option<Kind>,
-        palette: &crate::theme::Palette,
+        palette: &ommata_ui::theme::Palette,
     ) {
         let row = ui.horizontal(|ui| {
             if let Some(job) = &self.job {
@@ -2825,7 +2825,7 @@ impl App {
         ui: &mut egui::Ui,
         kind: Option<Kind>,
         dirty: bool,
-        palette: &crate::theme::Palette,
+        palette: &ommata_ui::theme::Palette,
     ) {
         if let Some(current) = self.crop.as_ref().map(|tool| tool.aspect) {
             match crop_ui::crop_controls(ui, current, palette) {
@@ -3100,7 +3100,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         ui: &mut egui::Ui,
-        palette: &crate::theme::Palette,
+        palette: &ommata_ui::theme::Palette,
         full: bool,
     ) {
         let accent =
@@ -3428,7 +3428,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         ui: &mut egui::Ui,
-        palette: &crate::theme::Palette,
+        palette: &ommata_ui::theme::Palette,
     ) {
         let version = format!("Ommata {}", update::VERSION);
         ui.label(egui::RichText::new(version).size(18.0).strong());
@@ -3449,7 +3449,7 @@ impl App {
         &mut self,
         ctx: &egui::Context,
         ui: &mut egui::Ui,
-        palette: &crate::theme::Palette,
+        palette: &ommata_ui::theme::Palette,
     ) {
         let details = update::system_details(&self.renderer, &self.video_decoding);
         ui.label("Something not working? Report it on GitHub, with these details filled in:");
@@ -4041,7 +4041,7 @@ fn timeline(
     trim: Option<Trim>,
     wave: Option<Wave>,
     drag: &mut Option<Handle>,
-    palette: &crate::theme::Palette,
+    palette: &ommata_ui::theme::Palette,
 ) -> (Option<BarAction>, Option<(f64, Pos2)>) {
     let height = timeline_height(wave.as_ref());
     let (rect, response) =
@@ -4321,7 +4321,7 @@ fn hover_preview(
     time: f64,
     at: Pos2,
     turns: u8,
-    palette: &crate::theme::Palette,
+    palette: &ommata_ui::theme::Palette,
 ) {
     let thumbnail = view.preview(ctx, player, time);
     let mut size = thumbnail.map_or(vec2(0.0, 0.0), |(_, size)| size * 0.75);
@@ -4375,7 +4375,7 @@ fn settings_ui(
     list_input: &mut String,
     is_default: bool,
     subtitles: SubtitleUi<'_>,
-    palette: &crate::theme::Palette,
+    palette: &ommata_ui::theme::Palette,
 ) -> Option<SettingsChange> {
     ui.spacing_mut().interact_size.y = 20.0;
     ui.spacing_mut().slider_width = 160.0;
@@ -4626,7 +4626,7 @@ fn subtitle_settings(
     ui: &mut egui::Ui,
     settings: &mut Settings,
     subtitles: SubtitleUi<'_>,
-    palette: &crate::theme::Palette,
+    palette: &ommata_ui::theme::Palette,
 ) {
     egui::Grid::new("subtitle-settings")
         .num_columns(2)
@@ -4802,7 +4802,7 @@ fn keys_overview(
     settings: &Settings,
     query: &mut String,
     room: f32,
-    palette: &crate::theme::Palette,
+    palette: &ommata_ui::theme::Palette,
 ) {
     let keymap = &settings.keys;
     let mut rows = Vec::new();
@@ -4998,7 +4998,7 @@ fn keybinds_ui(
     keymap: &mut Keymap,
     rebinding: &mut Option<Rebind>,
     quick_tags: &[String; 9],
-    palette: &crate::theme::Palette,
+    palette: &ommata_ui::theme::Palette,
 ) {
     ui.label(
         egui::RichText::new("Click a key to change it, right-click to remove it.")
@@ -5111,7 +5111,7 @@ fn keybind_buttons(
     keymap: &mut Keymap,
     rebinding: &mut Option<Rebind>,
     action: Action,
-    palette: &crate::theme::Palette,
+    palette: &ommata_ui::theme::Palette,
 ) {
     let keys = keymap.keys(action);
     let current = *rebinding;
@@ -5150,7 +5150,7 @@ fn icon_label_button(
     rect: Rect,
     icon: Icon,
     label: &str,
-    palette: &crate::theme::Palette,
+    palette: &ommata_ui::theme::Palette,
 ) -> egui::Response {
     let response = ui.interact(rect, Id::unique(("icon-label", label)), Sense::click());
     let color = if response.hovered() {
@@ -5174,7 +5174,7 @@ fn icon_label_button(
 
 /// A dialog over the dimmed window, in the start screen's background colour
 /// rather than egui's brighter window fill.
-fn modal(name: &str, ctx: &egui::Context, palette: &crate::theme::Palette) -> egui::Modal {
+fn modal(name: &str, ctx: &egui::Context, palette: &ommata_ui::theme::Palette) -> egui::Modal {
     let frame = egui::Frame::popup(&ctx.global_style())
         .fill(palette.bg)
         .inner_margin(20.0);
@@ -5186,7 +5186,7 @@ fn volume_bar(
     width: f32,
     volume: &mut f32,
     muted: bool,
-    palette: &crate::theme::Palette,
+    palette: &ommata_ui::theme::Palette,
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
     let track = Rect::from_center_size(rect.center(), vec2(rect.width() - 8.0, 4.0));
@@ -5241,7 +5241,7 @@ const VOLUME_WIDTH: f32 = 80.0;
 /// The gap between items on the player's bar.
 const BAR_GAP: f32 = 6.0;
 
-fn bar_frame(palette: &crate::theme::Palette) -> egui::Frame {
+fn bar_frame(palette: &ommata_ui::theme::Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(palette.surface.gamma_multiply(0.94))
         .stroke(Stroke::new(1.0, lerp(palette.surface, palette.fg, 0.10)))

@@ -51,7 +51,7 @@ pub fn is_default() -> bool {
     let Some(entry) = program().and_then(|program| find_entry(&program)) else {
         return false;
     };
-    let Some(text) = crate::settings::config_dir()
+    let Some(text) = ommata_ui::settings::config_dir()
         .map(|dir| dir.join("mimeapps.list"))
         .and_then(|file| std::fs::read_to_string(file).ok())
     else {

@@ -12,8 +12,7 @@ impl Waker {
         Self(Arc::new(wake))
     }
 
-    /// A waker nobody listens to, for tests.
-    #[cfg(test)]
+    /// A waker nobody listens to, for headless use and tests.
     pub fn silent() -> Self {
         Self::new(|| {})
     }

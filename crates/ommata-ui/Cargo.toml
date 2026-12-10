@@ -1,0 +1,15 @@
+[package]
+name = "ommata-ui"
+version = "0.0.0"
+edition = "2024"
+description = "Ommata's theme, fonts, key bindings, settings and shared widgets"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Released with the app, not on its own.
+[package.metadata.release]
+release = false
+
+[dependencies]
+ommata-core.workspace = true
+egui = { workspace = true, features = ["default_fonts"] }

@@ -2,18 +2,16 @@
 //! icon buttons, the pointing-hand cursor and the keyboard focus ring.
 
 use crate::theme::{Palette, lerp};
-use eframe::egui::{
-    self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Vec2, vec2,
-};
+use egui::{self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Vec2, vec2};
 
 /// Show the pointing hand over a clickable widget egui leaves at the arrow.
-pub(crate) fn hand(response: egui::Response) -> egui::Response {
+pub fn hand(response: egui::Response) -> egui::Response {
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// Outline a hand-drawn widget while it has keyboard focus (Tab), as egui
 /// does for its own.
-pub(crate) fn focus_ring(ui: &egui::Ui, response: &egui::Response) {
+pub fn focus_ring(ui: &egui::Ui, response: &egui::Response) {
     if response.has_focus() {
         let stroke = Stroke::new(1.5, ui.visuals().selection.stroke.color);
         ui.painter().rect_stroke(
@@ -26,10 +24,10 @@ pub(crate) fn focus_ring(ui: &egui::Ui, response: &egui::Response) {
 }
 
 /// The side of an icon button.
-pub(crate) const ICON_SIZE: f32 = 28.0;
+pub const ICON_SIZE: f32 = 28.0;
 
 #[derive(Clone, Copy)]
-pub(crate) enum Icon {
+pub enum Icon {
     Play,
     Pause,
     RotateLeft,
@@ -56,22 +54,17 @@ pub(crate) enum Icon {
 }
 
 /// Icons are drawn as vector paths: no icon font to ship, crisp at any scale.
-pub(crate) fn icon(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response {
+pub fn icon(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response {
     icon_toggle(ui, icon, false, tip)
 }
 
 /// Icon button that stays highlighted while `selected` (a mode is on).
-pub(crate) fn icon_toggle(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    selected: bool,
-    tip: &str,
-) -> egui::Response {
+pub fn icon_toggle(ui: &mut egui::Ui, icon: Icon, selected: bool, tip: &str) -> egui::Response {
     icon_button(ui, icon, selected, None, tip)
 }
 
 /// Icon button drawn in `color` instead of the text colour, when given.
-pub(crate) fn icon_button(
+pub fn icon_button(
     ui: &mut egui::Ui,
     icon: Icon,
     selected: bool,
@@ -94,7 +87,7 @@ pub(crate) fn icon_button(
 }
 
 /// Draw `icon` centred on `center`, about 16 px across.
-pub(crate) fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Color32) {
+pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Color32) {
     let stroke = Stroke::new(1.6, color);
     let at = |x: f32, y: f32| center + vec2(x, y);
     let arc = |clockwise: bool| {
@@ -319,7 +312,7 @@ pub(crate) fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, colo
 
 /// A button filled with `fill` (accent or danger). egui keeps a custom fill
 /// the same on hover, so this one lightens on hover and darkens when pressed.
-pub(crate) fn filled_button(
+pub fn filled_button(
     ui: &mut egui::Ui,
     text: impl Into<String>,
     fill: Color32,

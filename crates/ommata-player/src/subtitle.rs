@@ -4,10 +4,10 @@
 //! beside the video is read whole when chosen. The UI asks for the cues due
 //! at the frame on screen and draws them.
 
-use crate::bitmap::Bitmap;
-use crate::lock;
-use eframe::egui;
+use emath::{Rect, pos2, vec2};
 use ffmpeg_next as ff;
+use ommata_core::bitmap::Bitmap;
+use ommata_core::lock;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -44,10 +44,7 @@ pub struct Track {
 #[derive(Clone)]
 pub enum Part {
     /// A picture and where it goes, in pixels of the cue's canvas.
-    Bitmap {
-        image: Arc<Bitmap>,
-        rect: egui::Rect,
-    },
+    Bitmap { image: Arc<Bitmap>, rect: Rect },
     /// Lines of text, joined by newlines; the UI styles and places them.
     Text(String),
 }
@@ -476,9 +473,9 @@ fn convert_rect(rect: ff::subtitle::Rect) -> Option<Part> {
                 }
                 pixels
             };
-            let rect = egui::Rect::from_min_size(
-                egui::pos2(bitmap.x() as f32, bitmap.y() as f32),
-                egui::vec2(width as f32, height as f32),
+            let rect = Rect::from_min_size(
+                pos2(bitmap.x() as f32, bitmap.y() as f32),
+                vec2(width as f32, height as f32),
             );
             Some(Part::Bitmap {
                 image: Arc::new(Bitmap::from_unmultiplied([width, height], pixels)),
@@ -545,7 +542,7 @@ fn read_back(
     current: impl Fn() -> bool,
 ) -> Result<(), ff::Error> {
     let mut input = ff::format::input(path)?;
-    let start_offset = crate::video::start_time(&input);
+    let start_offset = ommata_core::ffmpeg::start_time(&input);
     for mut stream in input.streams_mut() {
         if stream.index() != index {
             // SAFETY: setting the discard flag on a stream of an open context.
@@ -554,7 +551,7 @@ fn read_back(
     }
     let mut decoder = StreamDecoder::open(&input, index, start_offset, video_size)?;
     let from = (time - LOOK_BACK_SECS).max(0.0) + start_offset;
-    crate::video::seek_discarded(&mut input, from)?;
+    ommata_core::ffmpeg::seek_discarded(&mut input, from)?;
     for (stream, packet) in input.packets() {
         if !current() {
             break;
