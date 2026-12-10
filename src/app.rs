@@ -2,6 +2,8 @@
 //! saves (overwrite in place) or saves a copy (`name-edit.ext`).
 
 use crate::bitmap::Bitmap;
+use crate::crop::{ASPECTS, CropTool};
+use crate::crop_ui::{self, CropChoice, EditAction, EditTips};
 use crate::fonts;
 use crate::gpu::Gpu;
 use crate::keys::{self, Action, Chord, Keymap};
@@ -20,7 +22,7 @@ use crate::update::{self, Updater};
 use crate::video::{self, Player};
 use crate::waveform::Waveform;
 use crate::widgets::{
-    ICON_SIZE, Icon, focus_ring, hand, icon, icon_button, icon_toggle, paint_icon,
+    ICON_SIZE, Icon, filled_button, focus_ring, hand, icon, icon_button, icon_toggle, paint_icon,
 };
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Id, Key, Mesh, Pos2, Rect,
@@ -134,34 +136,6 @@ enum Handle {
     Seek,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum CropDrag {
-    Move,
-    Edge {
-        left: bool,
-        right: bool,
-        top: bool,
-        bottom: bool,
-    },
-    New(Pos2),
-}
-
-/// A press that hits no edge of the crop rect.
-const NO_EDGE: CropDrag = CropDrag::Edge {
-    left: false,
-    right: false,
-    top: false,
-    bottom: false,
-};
-
-struct CropTool {
-    rect: Rect,
-    aspect: Option<f32>,
-    /// Active drag: what it does, the rect when it began, and where it began
-    /// (normalized).
-    drag: Option<(CropDrag, Rect, Pos2)>,
-}
-
 /// Zoom out stops a little past fitting the window; zoom in at 50x.
 fn clamp_zoom(zoom: f32, fit_scale: f32) -> f32 {
     zoom.clamp(fit_scale * 0.85, 50.0)
@@ -224,6 +198,25 @@ struct Job {
     progress: Arc<Progress>,
     /// Saved path, plus a note for the user if something needs their attention.
     handle: JoinHandle<Result<(PathBuf, Option<String>), String>>,
+}
+
+/// The edit buttons' hover texts, owned until the buttons are drawn.
+struct OwnedEditTips {
+    rotate_left: String,
+    rotate_right: String,
+    flip: String,
+    crop: String,
+}
+
+impl OwnedEditTips {
+    fn as_ref(&self) -> EditTips<'_> {
+        EditTips {
+            rotate_left: &self.rotate_left,
+            rotate_right: &self.rotate_right,
+            flip: &self.flip,
+            crop: &self.crop,
+        }
+    }
 }
 
 /// The ommata window.
@@ -1404,11 +1397,7 @@ impl App {
             .crop
             .take()
             .unwrap_or(Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)));
-        self.crop = Some(CropTool {
-            rect,
-            aspect: None,
-            drag: None,
-        });
+        self.crop = Some(CropTool::new(rect));
         self.zoom = None;
         self.pan = Vec2::ZERO;
     }
@@ -1431,9 +1420,9 @@ impl App {
     fn set_crop_aspect(&mut self, aspect: Option<f32>) {
         let size = self.crop_space_size();
         let Some(tool) = &mut self.crop else { return };
-        tool.aspect = aspect;
-        if let (Some(aspect), Some(size)) = (aspect, size) {
-            tool.rect = fit_aspect_centered(tool.rect, aspect, size);
+        match size {
+            Some(size) => tool.set_aspect(aspect, size),
+            None => tool.aspect = aspect,
         }
     }
 
@@ -1441,8 +1430,7 @@ impl App {
         let (Some(tool), Some(path)) = (self.crop.take(), self.current().cloned()) else {
             return;
         };
-        let full = tool.rect.width() > 0.999 && tool.rect.height() > 0.999;
-        self.edits.entry(path).or_default().crop = (!full).then_some(tool.rect);
+        self.edits.entry(path).or_default().crop = tool.cropped();
     }
 
     /// The current file's edit: a photo's, or a video's (which only turns).
@@ -1470,17 +1458,14 @@ impl App {
         };
         change(&mut moved);
         change(edit);
-        self.crop = tool
-            .zip(moved.crop)
-            .map(|(tool, rect)| CropTool { rect, ..tool });
+        self.crop = tool.zip(moved.crop).map(|(tool, rect)| tool.on(rect));
     }
 
     fn rotate(&mut self, clockwise: bool) {
         self.transform(|edit| edit.rotate(clockwise));
         // A quarter turn swaps width and height.
         if let Some(tool) = &mut self.crop {
-            tool.aspect = tool.aspect.map(|aspect| 1.0 / aspect);
-            tool.drag = None;
+            tool.turn();
         }
     }
 
@@ -2517,184 +2502,10 @@ impl App {
         ui.painter().with_clip_rect(rect).add(shape.clone());
         self.drew(path, shape, Some(texture));
 
-        if self.crop.is_some() {
-            self.crop_overlay(ui, image_rect, response, size, &edit);
-        }
-    }
-
-    fn crop_overlay(
-        &mut self,
-        ui: &mut egui::Ui,
-        image: Rect,
-        response: &egui::Response,
-        size: [usize; 2],
-        edit: &Edit,
-    ) {
         let palette = self.theme.palette;
-        let Some(tool) = self.crop.as_mut() else {
-            return;
-        };
-        let rotated = edit.rotated_size(size);
-        let pixel_aspect = rotated[0] as f32 / rotated[1] as f32;
-        let to_screen =
-            |point: Pos2| image.min + vec2(point.x * image.width(), point.y * image.height());
-        let to_norm = |point: Pos2| {
-            pos2(
-                (point.x - image.min.x) / image.width(),
-                (point.y - image.min.y) / image.height(),
-            )
-        };
-        let screen = Rect::from_min_max(to_screen(tool.rect.min), to_screen(tool.rect.max));
-
-        let hit = 12.0;
-        // egui reports a drag only after the pointer has moved a few pixels;
-        // decide what it grabs from where the button went down, which is
-        // where the hover cursor was showing.
-        let press = ui.input(|input| input.pointer.press_origin());
-        if response.drag_started()
-            && let Some(pointer) = press.or(response.interact_pointer_pos())
-        {
-            let edges = crop_edges(screen, pointer, hit);
-            let kind = if edges != NO_EDGE {
-                edges
-            } else if screen.contains(pointer) {
-                CropDrag::Move
-            } else {
-                CropDrag::New(to_norm(pointer))
-            };
-            tool.drag = Some((kind, tool.rect, to_norm(pointer)));
-        }
-        if let (Some((kind, original, origin)), Some(pointer)) =
-            (tool.drag, response.interact_pointer_pos())
-        {
-            let unit = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-            let point = to_norm(pointer);
-            let point = pos2(point.x.clamp(0.0, 1.0), point.y.clamp(0.0, 1.0));
-            let mut moved = match kind {
-                CropDrag::Move => {
-                    let delta = point - origin;
-                    let delta = vec2(
-                        delta.x.clamp(-original.min.x, 1.0 - original.max.x),
-                        delta.y.clamp(-original.min.y, 1.0 - original.max.y),
-                    );
-                    original.translate(delta)
-                }
-                CropDrag::New(anchor) => Rect::from_two_pos(anchor, point),
-                CropDrag::Edge {
-                    left,
-                    right,
-                    top,
-                    bottom,
-                } => {
-                    let mut resized = original;
-                    if left {
-                        resized.min.x = point.x.min(resized.max.x - 0.01);
-                    }
-                    if right {
-                        resized.max.x = point.x.max(resized.min.x + 0.01);
-                    }
-                    if top {
-                        resized.min.y = point.y.min(resized.max.y - 0.01);
-                    }
-                    if bottom {
-                        resized.max.y = point.y.max(resized.min.y + 0.01);
-                    }
-                    resized
-                }
-            };
-            if let (Some(aspect), false) = (tool.aspect, kind == CropDrag::Move) {
-                moved = constrain_aspect(moved, aspect / pixel_aspect, kind);
-            }
-            tool.rect = moved.intersect(unit);
-        }
-        if response.drag_stopped() {
-            tool.drag = None;
-        }
-
-        // Dim outside, frame, thirds, handles.
-        let screen = Rect::from_min_max(to_screen(tool.rect.min), to_screen(tool.rect.max));
-        let dim = Color32::from_black_alpha(150);
-        let clipped = ui.painter().with_clip_rect(image);
-        let outside = [
-            Rect::from_min_max(image.min, pos2(image.max.x, screen.min.y)),
-            Rect::from_min_max(pos2(image.min.x, screen.max.y), image.max),
-            Rect::from_min_max(
-                pos2(image.min.x, screen.min.y),
-                pos2(screen.min.x, screen.max.y),
-            ),
-            Rect::from_min_max(
-                pos2(screen.max.x, screen.min.y),
-                pos2(image.max.x, screen.max.y),
-            ),
-        ];
-        for band in outside {
-            clipped.rect_filled(band, 0.0, dim);
-        }
-        let thin = Stroke::new(1.0, Color32::from_white_alpha(70));
-        for third in [1.0 / 3.0, 2.0 / 3.0] {
-            let x = screen.min.x + screen.width() * third;
-            let y = screen.min.y + screen.height() * third;
-            clipped.line_segment([pos2(x, screen.min.y), pos2(x, screen.max.y)], thin);
-            clipped.line_segment([pos2(screen.min.x, y), pos2(screen.max.x, y)], thin);
-        }
-        let painter = ui.painter();
-        painter.rect_stroke(
-            screen,
-            0.0,
-            Stroke::new(1.5, palette.accent),
-            egui::StrokeKind::Middle,
-        );
-        for corner in [
-            screen.left_top(),
-            screen.right_top(),
-            screen.left_bottom(),
-            screen.right_bottom(),
-        ] {
-            painter.circle_filled(corner, 5.0, palette.accent);
-        }
-        let label = format!(
-            "{} × {}",
-            (tool.rect.width() * rotated[0] as f32).round(),
-            (tool.rect.height() * rotated[1] as f32).round()
-        );
-        painter.text(
-            screen.center_bottom() + vec2(0.0, 14.0),
-            Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(12.0),
-            palette.fg,
-        );
-        // While dragging, keep the cursor of what the drag does.
-        let hover = match tool.drag {
-            Some((kind, ..)) => Some(kind),
-            None => response.hover_pos().map(|pointer| {
-                let edges = crop_edges(screen, pointer, hit);
-                if edges != NO_EDGE {
-                    edges
-                } else if screen.contains(pointer) {
-                    CropDrag::Move
-                } else {
-                    CropDrag::New(Pos2::ZERO)
-                }
-            }),
-        };
-        if let Some(kind) = hover {
-            let icon = match kind {
-                CropDrag::Move => CursorIcon::Grab,
-                CropDrag::New(_) => CursorIcon::Crosshair,
-                CropDrag::Edge {
-                    left,
-                    right,
-                    top,
-                    bottom,
-                } => match (left || right, top || bottom) {
-                    (true, true) if (left && top) || (right && bottom) => CursorIcon::ResizeNwSe,
-                    (true, true) => CursorIcon::ResizeNeSw,
-                    (true, false) => CursorIcon::ResizeHorizontal,
-                    _ => CursorIcon::ResizeVertical,
-                },
-            };
-            ui.ctx().set_cursor_icon(icon);
+        if let Some(tool) = self.crop.as_mut() {
+            let rotated = edit.rotated_size(size);
+            crop_ui::overlay(ui, tool, image_rect, response, rotated, &palette);
         }
     }
 
@@ -2808,19 +2619,10 @@ impl App {
                 ui.set_opacity(opacity);
                 bar_frame(&palette).show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        self.rotate_buttons(ui);
-                        if icon(ui, Icon::Flip, &self.tip("Flip", Action::Flip)).clicked() {
-                            self.flip();
-                        }
+                        let tips = self.edit_tips();
                         let cropping = self.crop.is_some();
-                        let tip = self.tip("Crop", Action::Crop);
-                        if icon_toggle(ui, Icon::Crop, cropping, &tip).clicked() {
-                            if cropping {
-                                self.apply_crop();
-                            } else {
-                                self.start_crop();
-                            }
-                        }
+                        let action = crop_ui::edit_buttons(ui, &tips.as_ref(), cropping);
+                        self.run_edit(action);
                     });
                 });
             });
@@ -2994,25 +2796,25 @@ impl App {
         self.save_width = row.response.rect.width();
     }
 
-    /// Rotate left and right, for photos and videos.
-    fn rotate_buttons(&mut self, ui: &mut egui::Ui) {
-        if icon(
-            ui,
-            Icon::RotateLeft,
-            &self.tip("Rotate left", Action::RotateLeft),
-        )
-        .clicked()
-        {
-            self.rotate(false);
+    /// The edit buttons' hover texts, with their keys.
+    fn edit_tips(&self) -> OwnedEditTips {
+        OwnedEditTips {
+            rotate_left: self.tip("Rotate left", Action::RotateLeft),
+            rotate_right: self.tip("Rotate right", Action::RotateRight),
+            flip: self.tip("Flip", Action::Flip),
+            crop: self.tip("Crop", Action::Crop),
         }
-        if icon(
-            ui,
-            Icon::RotateRight,
-            &self.tip("Rotate right", Action::RotateRight),
-        )
-        .clicked()
-        {
-            self.rotate(true);
+    }
+
+    /// Do what a click in the edit bar asked for.
+    fn run_edit(&mut self, action: Option<EditAction>) {
+        match action {
+            Some(EditAction::RotateLeft) => self.rotate(false),
+            Some(EditAction::RotateRight) => self.rotate(true),
+            Some(EditAction::Flip) => self.flip(),
+            Some(EditAction::ToggleCrop) if self.crop.is_some() => self.apply_crop(),
+            Some(EditAction::ToggleCrop) => self.start_crop(),
+            None => {}
         }
     }
 
@@ -3026,17 +2828,11 @@ impl App {
         palette: &crate::theme::Palette,
     ) {
         if let Some(current) = self.crop.as_ref().map(|tool| tool.aspect) {
-            for (label, aspect) in ASPECTS {
-                if hand(ui.selectable_label(current == aspect, label)).clicked() {
-                    self.set_crop_aspect(aspect);
-                }
-            }
-            ui.separator();
-            if ui.button("Cancel").clicked() {
-                self.crop = None;
-            }
-            if filled_button(ui, "Done", palette.accent, &palette).clicked() {
-                self.apply_crop();
+            match crop_ui::crop_controls(ui, current, palette) {
+                Some(CropChoice::Aspect(aspect)) => self.set_crop_aspect(aspect),
+                Some(CropChoice::Cancel) => self.crop = None,
+                Some(CropChoice::Done) => self.apply_crop(),
+                None => {}
             }
             return;
         }
@@ -3048,7 +2844,9 @@ impl App {
             }
             Some(Kind::Video | Kind::Audio) => {
                 if kind == Some(Kind::Video) {
-                    self.rotate_buttons(ui);
+                    let tips = self.edit_tips();
+                    let action = crop_ui::rotate_buttons(ui, &tips.as_ref());
+                    self.run_edit(action);
                 }
                 let key = |action| self.key_name(action).unwrap_or_default();
                 let tip = format!(
@@ -5383,42 +5181,6 @@ fn modal(name: &str, ctx: &egui::Context, palette: &crate::theme::Palette) -> eg
     egui::Modal::new(Id::unique(name)).frame(frame)
 }
 
-/// A button filled with `fill` (accent or danger). egui keeps a custom fill
-/// the same on hover, so this one lightens on hover and darkens when pressed.
-fn filled_button(
-    ui: &mut egui::Ui,
-    text: impl Into<String>,
-    fill: Color32,
-    palette: &crate::theme::Palette,
-) -> egui::Response {
-    let text = egui::RichText::new(text.into()).color(palette.bg);
-    let galley = egui::WidgetText::from(text).into_galley(
-        ui,
-        Some(egui::TextWrapMode::Extend),
-        f32::INFINITY,
-        egui::TextStyle::Button,
-    );
-    let padding = ui.spacing().button_padding;
-    let size = vec2(
-        galley.size().x + 2.0 * padding.x,
-        (galley.size().y + 2.0 * padding.y).max(ui.spacing().interact_size.y),
-    );
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let fill = if response.is_pointer_button_down_on() {
-        lerp(fill, Color32::BLACK, 0.15)
-    } else if response.hovered() {
-        lerp(fill, Color32::WHITE, 0.15)
-    } else {
-        fill
-    };
-    let radius = ui.visuals().widgets.inactive.corner_radius;
-    ui.painter().rect_filled(rect, radius, fill);
-    let text_pos = rect.center() - galley.size() / 2.0;
-    ui.painter().galley(text_pos, galley, palette.bg);
-    focus_ring(ui, &response);
-    hand(response)
-}
-
 fn volume_bar(
     ui: &mut egui::Ui,
     width: f32,
@@ -5455,68 +5217,6 @@ fn volume_bar(
     changed
 }
 
-/// The largest size with width/height `aspect` that fits in `rect`.
-fn aspect_size(rect: Rect, aspect: f32) -> Vec2 {
-    let (width, height) = (rect.width(), rect.height());
-    if width / height > aspect {
-        vec2(height * aspect, height)
-    } else {
-        vec2(width, width / aspect)
-    }
-}
-
-/// Shrink `rect` to width/height `aspect` (normalized units), keeping the
-/// corner the drag is anchored to fixed.
-fn constrain_aspect(rect: Rect, aspect: f32, kind: CropDrag) -> Rect {
-    let size = aspect_size(rect, aspect);
-    let (anchor_right, anchor_bottom) = match kind {
-        CropDrag::Edge { left, top, .. } => (left, top),
-        CropDrag::New(anchor) => (anchor.x > rect.center().x, anchor.y > rect.center().y),
-        CropDrag::Move => (false, false),
-    };
-    let x = if anchor_right {
-        rect.max.x - size.x
-    } else {
-        rect.min.x
-    };
-    let y = if anchor_bottom {
-        rect.max.y - size.y
-    } else {
-        rect.min.y
-    };
-    Rect::from_min_size(pos2(x, y), size)
-}
-
-/// Which crop edges a pointer at `pointer` grabs: within `hit` px of an edge
-/// line, and along that edge's extent. Two edges at once means a corner.
-fn crop_edges(screen: Rect, pointer: Pos2, hit: f32) -> CropDrag {
-    let near = |position: f32, edge: f32| (position - edge).abs() < hit;
-    let inside_y = pointer.y > screen.top() - hit && pointer.y < screen.bottom() + hit;
-    let inside_x = pointer.x > screen.left() - hit && pointer.x < screen.right() + hit;
-    CropDrag::Edge {
-        left: near(pointer.x, screen.left()) && inside_y,
-        right: near(pointer.x, screen.right()) && inside_y,
-        top: near(pointer.y, screen.top()) && inside_x,
-        bottom: near(pointer.y, screen.bottom()) && inside_x,
-    }
-}
-
-const ASPECTS: [(&str, Option<f32>); 5] = [
-    ("Free", None),
-    ("1:1", Some(1.0)),
-    ("4:3", Some(4.0 / 3.0)),
-    ("3:2", Some(1.5)),
-    ("16:9", Some(16.0 / 9.0)),
-];
-
-/// Largest centered rect inside `rect` with pixel aspect `aspect`, for an
-/// image of pixel size `size` (`rect` is normalized).
-fn fit_aspect_centered(rect: Rect, aspect: f32, size: [usize; 2]) -> Rect {
-    let normalized = aspect / (size[0] as f32 / size[1] as f32);
-    Rect::from_center_size(rect.center(), aspect_size(rect, normalized))
-}
-
-/// `size` scaled to fit centered in `area`, at most `max_scale`.
 fn centered_text(ui: &egui::Ui, rect: Rect, text: &str, color: Color32) {
     ui.painter().text(
         rect.center(),

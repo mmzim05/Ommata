@@ -1,5 +1,7 @@
 mod app;
 mod bitmap;
+mod crop;
+mod crop_ui;
 mod desktop;
 mod fonts;
 mod gpu;

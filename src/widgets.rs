@@ -1,6 +1,7 @@
 //! Small hand-drawn widgets shared by the app and the tag bar: vector icons,
 //! icon buttons, the pointing-hand cursor and the keyboard focus ring.
 
+use crate::theme::{Palette, lerp};
 use eframe::egui::{
     self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Vec2, vec2,
 };
@@ -314,4 +315,40 @@ pub(crate) fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, colo
             }
         }
     }
+}
+
+/// A button filled with `fill` (accent or danger). egui keeps a custom fill
+/// the same on hover, so this one lightens on hover and darkens when pressed.
+pub(crate) fn filled_button(
+    ui: &mut egui::Ui,
+    text: impl Into<String>,
+    fill: Color32,
+    palette: &Palette,
+) -> egui::Response {
+    let text = egui::RichText::new(text.into()).color(palette.bg);
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Button,
+    );
+    let padding = ui.spacing().button_padding;
+    let size = vec2(
+        galley.size().x + 2.0 * padding.x,
+        (galley.size().y + 2.0 * padding.y).max(ui.spacing().interact_size.y),
+    );
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if response.is_pointer_button_down_on() {
+        lerp(fill, Color32::BLACK, 0.15)
+    } else if response.hovered() {
+        lerp(fill, Color32::WHITE, 0.15)
+    } else {
+        fill
+    };
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    ui.painter().rect_filled(rect, radius, fill);
+    let text_pos = rect.center() - galley.size() / 2.0;
+    ui.painter().galley(text_pos, galley, palette.bg);
+    focus_ring(ui, &response);
+    hand(response)
 }
