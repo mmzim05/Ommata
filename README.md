@@ -64,8 +64,9 @@ H.264, HEVC and AV1 clips do too: only the frames up to the next keyframe are re
 
 ### Crop, rotate and flip
 
-Press `Alt+C` to crop freely or to a fixed shape such as 16:9, `Alt+R` to rotate and `Alt+H`
-to flip. Save over the original (it goes to the trash, not away) or keep a copy.
+Click the pencil in the top bar to open the photo's edit tools, or press `Alt+C` to crop
+freely or to a fixed shape such as 16:9, `Alt+R` to rotate and `Alt+H` to flip. Save over the
+original (it goes to the trash, not away) or keep a copy.
 
 Videos rotate too. MP4, MOV, MKV and WebM save the turn in the file without re-encoding, so
 saving is instant and loses nothing. Phone videos recorded on their side show the right way

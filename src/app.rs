@@ -319,6 +319,10 @@ pub struct App {
     is_default: Option<bool>,
     /// The tag bar under the top bar is shown.
     tag_bar: bool,
+    /// The edit bar under the top bar is open, with a photo's tools.
+    edit_bar: bool,
+    /// The edit bar's height when last drawn: the tag bar sits below it.
+    edit_bar_height: f32,
     /// Put the cursor in the tag bar's field on the next frame.
     focus_tag_input: bool,
     /// The top bar is too wide for the window, so its controls take a
@@ -462,6 +466,8 @@ impl App {
             list_input: String::new(),
             is_default: None,
             tag_bar: false,
+            edit_bar: false,
+            edit_bar_height: 42.0,
             focus_tag_input: false,
             top_bar_wrap: false,
             top_bar_widths: (0.0, 0.0),
@@ -1719,6 +1725,8 @@ impl App {
                     self.toggle_trim(ctx);
                 } else if self.tag_bar {
                     self.tag_bar = false;
+                } else if self.edit_bar {
+                    self.edit_bar = false;
                 } else if ctx.input(|input| input.viewport().fullscreen.unwrap_or(false)) {
                     toggle_fullscreen(ctx);
                 }
@@ -2757,6 +2765,51 @@ impl App {
         Some(bar.bottom())
     }
 
+    /// Space the edit bar takes under the top bar, with the gap after it;
+    /// none while it is closed or the file is not a photo.
+    fn edit_bar_extent(&self) -> f32 {
+        let photo = self
+            .current()
+            .is_some_and(|path| library::kind(path) == Some(Kind::Image));
+        if self.edit_bar && photo {
+            self.edit_bar_height + 6.0
+        } else {
+            0.0
+        }
+    }
+
+    /// The edit bar, just under the top bar at `top`: the tools that change a
+    /// photo. Only open for photos.
+    fn edit_bar(&mut self, ctx: &egui::Context, top: f32, opacity: f32) {
+        if self.edit_bar_extent() == 0.0 {
+            return;
+        }
+        let palette = self.theme.palette;
+        let shown = egui::Area::new(Id::unique("edit bar"))
+            .anchor(Align2::CENTER_TOP, vec2(0.0, top + 6.0))
+            .show(ctx, |ui| {
+                ui.set_opacity(opacity);
+                bar_frame(&palette).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        self.rotate_buttons(ui);
+                        if icon(ui, Icon::Flip, &self.tip("Flip", Action::Flip)).clicked() {
+                            self.flip();
+                        }
+                        let cropping = self.crop.is_some();
+                        let tip = self.tip("Crop", Action::Crop);
+                        if icon_toggle(ui, Icon::Crop, cropping, &tip).clicked() {
+                            if cropping {
+                                self.apply_crop();
+                            } else {
+                                self.start_crop();
+                            }
+                        }
+                    });
+                });
+            });
+        self.edit_bar_height = shown.response.rect.height();
+    }
+
     /// Show or hide the tag bar; shown, its field takes the cursor.
     fn toggle_tag_bar(&mut self) {
         self.tag_bar = !self.tag_bar;
@@ -2972,12 +3025,8 @@ impl App {
         }
         match kind {
             Some(Kind::Image) => {
-                self.rotate_buttons(ui);
-                if icon(ui, Icon::Flip, &self.tip("Flip", Action::Flip)).clicked() {
-                    self.flip();
-                }
-                if icon(ui, Icon::Crop, &self.tip("Crop", Action::Crop)).clicked() {
-                    self.start_crop();
+                if icon_toggle(ui, Icon::Edit, self.edit_bar, "Edit").clicked() {
+                    self.edit_bar = !self.edit_bar;
                 }
             }
             Some(Kind::Video | Kind::Audio) => {
@@ -3360,11 +3409,11 @@ impl App {
                 }
             }
         }
-        // Pages hang from just under the top and tag bars, so switching tabs
-        // never moves their top; the space left decides their height.
-        let page_top = self
-            .top_bar_bottom
-            .map_or(24.0, |bottom| bottom + 6.0 + self.tag_bar_height + 12.0);
+        // Pages hang from just under the top, edit and tag bars, so switching
+        // tabs never moves their top; the space left decides their height.
+        let page_top = self.top_bar_bottom.map_or(24.0, |bottom| {
+            bottom + 6.0 + self.edit_bar_extent() + self.tag_bar_height + 12.0
+        });
         let page_room = ctx.content_rect().height() - page_top - 170.0;
         let area = egui::Modal::default_area(Id::unique("page"))
             .anchor(Align2::CENTER_TOP, vec2(0.0, page_top));
@@ -3995,10 +4044,12 @@ impl eframe::App for App {
         if opacity > 0.0 {
             let top = self.top_bar(&ctx, opacity);
             self.top_bar_bottom = top;
-            if let Some(bottom) = top
-                && self.tag_bar
-            {
-                self.tag_bar(&ctx, bottom, opacity);
+            if let Some(bottom) = top {
+                self.edit_bar(&ctx, bottom, opacity);
+                if self.tag_bar {
+                    let below = bottom + self.edit_bar_extent();
+                    self.tag_bar(&ctx, below, opacity);
+                }
             }
             self.bottom_bar(&ctx, opacity);
         }
@@ -5517,6 +5568,8 @@ pub(crate) enum Icon {
     RotateRight,
     Flip,
     Crop,
+    /// A pencil: the edit tools.
+    Edit,
     Trash,
     Fullscreen,
     ExitFullscreen,
@@ -5640,6 +5693,18 @@ pub(crate) fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, colo
                 vec![at(-8.0, -4.0), at(4.0, -4.0), at(4.0, 8.0)],
                 stroke,
             ));
+        }
+        Icon::Edit => {
+            // A pencil on the diagonal, with the line where its tip begins.
+            let outline = vec![
+                at(-7.0, 7.0),
+                at(-3.3, 6.4),
+                at(3.8, -0.6),
+                at(0.6, -3.8),
+                at(-6.4, 3.3),
+            ];
+            painter.add(Shape::closed_line(outline, stroke));
+            painter.line_segment([at(-3.3, 6.4), at(-6.4, 3.3)], stroke);
         }
         Icon::Trash => {
             painter.line_segment([at(-6.5, -4.5), at(6.5, -4.5)], stroke);

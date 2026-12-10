@@ -27,6 +27,8 @@ the new version.
   `vulkan-intel` or NVIDIA's own). Video still decodes on the GPU and goes straight to the
   screen without passing through the CPU.
 - Double-clicking a photo or video fits it to the window again instead of going fullscreen.
+- A photo's rotate, flip and crop buttons moved under one Edit button (a pencil) in the top
+  bar, which opens a bar of the photo's tools. The keys are unchanged.
 - Trim handles are bars square on the side facing the kept part and rounded on the outside,
   with a grip line down the middle. They keep their size while dragged.
 - Around a video, the background fades to black along with the bars.
