@@ -137,6 +137,21 @@ private key lives (a CI secret on the tag build or the maintainer's
 machine), how a key is rotated, and whether the `PKGBUILD` checks the same
 signature.
 
+### Embeddable video player (planned, not started; #17)
+
+The video player can be built into other apps, so a new app that needs video
+does not make its own player. Its controls can be themed to match the app
+that hosts it.
+
+- The player is its own library, apart from the Ommata window.
+- The host app sets the player's colours, fonts and which controls show.
+
+Still to decide: the language and interface a host calls it through (Rust
+crate, C interface), which toolkits a host may use (egui, Qt, GTK), how the
+host hands over a window or a texture to draw into, how much of the player
+(seek bar, subtitles, trim) is in the library, and licensing, since Ommata is
+GPL-3.0-or-later.
+
 ## Open questions
 
 - GStreamer vs. libmpv for playback: GStreamer integrates cleanly with GTK4;
