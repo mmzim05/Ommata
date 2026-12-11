@@ -31,6 +31,9 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      # Before the FFmpeg cache, so it can't remove target/ffmpeg.
+      - uses: Swatinem/rust-cache@v2
+
       # The static FFmpeg takes minutes to build; rebuild it only when the
       # script changes.
       - name: Cache FFmpeg
@@ -38,13 +41,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/ffmpeg
-          key: ffmpeg-${{ runner.os }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+          key: ffmpeg-v3-${{ runner.os }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
 
       - name: Build FFmpeg
         if: steps.ffmpeg.outputs.cache-hit != 'true'
-        run: ./scripts/build-ffmpeg.sh
+        # The Rust cache may have restored half-built source folders.
+        run: |
+          rm -rf target/dav1d-* target/ffmpeg-*
+          ./scripts/build-ffmpeg.sh
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Check FFmpeg is there
+        run: test -f target/ffmpeg/lib/libdav1d.a
 
       - name: Check
         run: ./scripts/check.sh
