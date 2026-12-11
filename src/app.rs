@@ -1,10 +1,12 @@
 //! Window, input, and the save flow. Edits stay in memory per file until the user
 //! saves (overwrite in place) or saves a copy (`name-edit.ext`).
 
+use crate::annotate::Layer;
 use crate::fonts;
 use crate::gpu::Gpu;
 use crate::keys::{self, Action, Chord, Keymap};
 use crate::library::{self, Kind};
+use crate::markup::{self, Markup};
 use crate::media::{self, MediaKeys};
 use crate::picture::{self, Decoded, Edit};
 use crate::readahead;
@@ -258,6 +260,9 @@ pub struct App {
     poster_sender: Sender<(PathBuf, Option<egui::ColorImage>)>,
     poster_receiver: Receiver<(PathBuf, Option<egui::ColorImage>)>,
     edits: HashMap<PathBuf, Edit>,
+    /// The annotations drawn on each photo, not yet saved.
+    layers: HashMap<PathBuf, Layer>,
+    markup: Markup,
     trims: HashMap<PathBuf, Trim>,
     trim_mode: bool,
     snap_sender: Sender<(PathBuf, f64)>,
@@ -430,6 +435,8 @@ impl App {
             poster_sender,
             poster_receiver,
             edits: HashMap::new(),
+            layers: HashMap::new(),
+            markup: Markup::default(),
             trims: HashMap::new(),
             trim_mode: false,
             snap_sender,
@@ -764,6 +771,7 @@ impl App {
         self.zoom = None;
         self.pan = Vec2::ZERO;
         self.crop = None;
+        self.markup.cancel();
         self.drag = None;
         let path = self.files[self.index].clone();
         self.trim_mode = self.trims.contains_key(&path);
@@ -898,6 +906,7 @@ impl App {
 
     fn is_dirty(&self, path: &Path) -> bool {
         self.edits.get(path).is_some_and(|edit| !edit.is_identity())
+            || self.layers.get(path).is_some_and(Layer::has_marks)
             || self
                 .trims
                 .get(path)
@@ -913,7 +922,9 @@ impl App {
     }
 
     fn any_dirty(&self) -> bool {
-        self.edits.values().any(|edit| !edit.is_identity()) || !self.trims.is_empty()
+        self.edits.values().any(|edit| !edit.is_identity())
+            || self.layers.values().any(Layer::has_marks)
+            || !self.trims.is_empty()
     }
 
     fn notify(&mut self, ctx: &egui::Context, message: impl Into<String>) {
@@ -994,6 +1005,7 @@ impl App {
                         }
                     }
                     self.edits.remove(&job.src);
+                    self.layers.remove(&job.src);
                     self.trims.remove(&job.src);
                     self.images.remove(&job.src);
                     if self
@@ -1076,10 +1088,14 @@ impl App {
                     return;
                 }
                 let edit = self.edits.get(&src).copied().unwrap_or_default();
+                let marks = self
+                    .layers
+                    .get(&src)
+                    .map_or_else(Vec::new, |layer| layer.items().to_vec());
                 let (source, thread_ctx) = (src.clone(), ctx.clone());
                 std::thread::spawn(move || {
                     let result = save_to(&source, &dst, mode, trash, |temp| {
-                        picture::save(&source, temp, &edit)
+                        picture::save(&source, temp, &edit, &marks)
                     });
                     thread_ctx.request_repaint();
                     result.map(|note| (dst, note))
@@ -1133,6 +1149,8 @@ impl App {
         if let Some(path) = self.current().cloned() {
             let had = self.is_dirty(&path) || self.crop.is_some();
             self.edits.remove(&path);
+            self.layers.remove(&path);
+            self.markup.cancel();
             self.trims.remove(&path);
             self.crop = None;
             self.trim_mode = false;
@@ -1234,6 +1252,9 @@ impl App {
         if let Some(edit) = self.edits.remove(&old) {
             self.edits.insert(new.clone(), edit);
         }
+        if let Some(layer) = self.layers.remove(&old) {
+            self.layers.insert(new.clone(), layer);
+        }
         if let Some(trim) = self.trims.remove(&old) {
             self.trims.insert(new.clone(), trim);
         }
@@ -1309,6 +1330,7 @@ impl App {
     /// Drop everything held for `path`, which is gone, and move on.
     fn forget_removed(&mut self, ctx: &egui::Context, path: &Path, message: String) {
         self.edits.remove(path);
+        self.layers.remove(path);
         self.trims.remove(path);
         self.images.remove(path);
         self.meta.remove(path);
@@ -1388,6 +1410,8 @@ impl App {
         if self.current_kind() != Some(Kind::Image) {
             return;
         }
+        self.markup.on = false;
+        self.markup.cancel();
         let edit = self.edits.entry(path).or_default();
         let rect = edit
             .crop
@@ -1477,6 +1501,44 @@ impl App {
         // Videos turn but don't mirror.
         if self.current_kind() == Some(Kind::Image) {
             self.transform(Edit::flip_h);
+        }
+    }
+
+    // ---- annotations --------------------------------------------------------
+
+    /// Whether the current file is a photo that annotations can be saved into.
+    fn can_annotate(&self) -> bool {
+        self.current().is_some_and(|path| {
+            library::kind(path) == Some(Kind::Image)
+                && picture::can_save(path)
+                && !picture::is_raw(path)
+        })
+    }
+
+    /// Whether drawing is on: the tools are open on a photo that is not being
+    /// cropped.
+    fn annotating(&self) -> bool {
+        self.markup.on && self.edit_bar && self.crop.is_none() && self.can_annotate()
+    }
+
+    fn toggle_markup(&mut self) {
+        self.markup.cancel();
+        self.markup.on = !self.markup.on;
+    }
+
+    /// Undo or redo the last annotation step of the current photo.
+    fn step_annotations(&mut self, ctx: &egui::Context, command: markup::Command) {
+        let Some(layer) = self.current().cloned().and_then(|path| self.layers.get_mut(&path))
+        else {
+            return;
+        };
+        self.markup.cancel();
+        let done = match command {
+            markup::Command::Undo => layer.undo(),
+            markup::Command::Redo => layer.redo(),
+        };
+        if !done {
+            self.notify(ctx, "Nothing to undo or redo");
         }
     }
 
@@ -1721,6 +1783,10 @@ impl App {
             Key::Escape => {
                 if self.crop.is_some() {
                     self.crop = None;
+                } else if self.markup.drawing() {
+                    self.markup.cancel();
+                } else if self.annotating() {
+                    self.markup.on = false;
                 } else if self.trim_mode {
                     self.toggle_trim(ctx);
                 } else if self.tag_bar {
@@ -1732,6 +1798,13 @@ impl App {
                 }
             }
             Key::Enter if plain && self.crop.is_some() => self.apply_crop(),
+            // Ctrl+Z undoes a step while drawing (see `Action::Revert`).
+            Key::Z if self.annotating() && modifiers.command && modifiers.shift => {
+                self.step_annotations(ctx, markup::Command::Redo);
+            }
+            Key::Y if self.annotating() && modifiers.command && !modifiers.shift => {
+                self.step_annotations(ctx, markup::Command::Redo);
+            }
             _ if plain && self.crop.is_some() && keys::DIGITS[1..=5].contains(&key) => {
                 let index = keys::DIGITS[1..=5]
                     .iter()
@@ -1771,6 +1844,9 @@ impl App {
             Action::Save => self.save(ctx, SaveMode::Overwrite),
             Action::SaveCopy => self.save(ctx, SaveMode::Copy),
             Action::Open => self.open_dialog(ctx),
+            Action::Revert if self.annotating() => {
+                self.step_annotations(ctx, markup::Command::Undo)
+            }
             Action::Revert => self.revert(ctx),
             Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Action::Back => self.seek_by(-5.0),
@@ -1977,7 +2053,7 @@ impl App {
         let palette = self.theme.palette;
         let response = ui.interact(rect, Id::unique("canvas"), Sense::click_and_drag());
         // Double-click fits the picture to the window again after zooming.
-        if response.double_clicked() && self.crop.is_none() {
+        if response.double_clicked() && self.crop.is_none() && !self.annotating() {
             self.zoom = None;
             self.pan = Vec2::ZERO;
         }
@@ -2419,7 +2495,13 @@ impl App {
             }
             let scale = self.zoom.unwrap_or(fit_scale);
             if overflow(scale) != Vec2::ZERO {
-                if response.dragged() {
+                // Drawing owns the primary button: pan with the middle one.
+                let panning = if self.annotating() {
+                    response.dragged_by(egui::PointerButton::Middle)
+                } else {
+                    response.dragged()
+                };
+                if panning {
                     self.pan += response.drag_delta();
                     self.zoom.get_or_insert(scale);
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -2499,6 +2581,19 @@ impl App {
         let shape = Shape::mesh(mesh);
         ui.painter().with_clip_rect(rect).add(shape.clone());
         self.drew(path, shape, Some(texture));
+
+        let view = markup::View {
+            rect: image_rect,
+            crop,
+            edit: shown,
+            size,
+        };
+        let layer = self.layers.get(path);
+        self.markup.paint(ui, path, layer, &view, rect);
+        if self.annotating() {
+            let layer = self.layers.entry(path.to_path_buf()).or_default();
+            self.markup.handle(ui, response, &view, layer);
+        }
 
         if self.crop.is_some() {
             self.crop_overlay(ui, image_rect, response, size, &edit);
@@ -2790,24 +2885,48 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);
                 bar_frame(&palette).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        self.rotate_buttons(ui);
-                        if icon(ui, Icon::Flip, &self.tip("Flip", Action::Flip)).clicked() {
-                            self.flip();
-                        }
-                        let cropping = self.crop.is_some();
-                        let tip = self.tip("Crop", Action::Crop);
-                        if icon_toggle(ui, Icon::Crop, cropping, &tip).clicked() {
-                            if cropping {
-                                self.apply_crop();
-                            } else {
-                                self.start_crop();
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            self.rotate_buttons(ui);
+                            if icon(ui, Icon::Flip, &self.tip("Flip", Action::Flip)).clicked() {
+                                self.flip();
                             }
+                            let cropping = self.crop.is_some();
+                            let tip = self.tip("Crop", Action::Crop);
+                            if icon_toggle(ui, Icon::Crop, cropping, &tip).clicked() {
+                                if cropping {
+                                    self.apply_crop();
+                                } else {
+                                    self.start_crop();
+                                }
+                            }
+                            if self.can_annotate() {
+                                let tip = "Annotate: draw, write arrows and shapes";
+                                if icon_toggle(ui, Icon::Markup, self.annotating(), tip).clicked() {
+                                    self.toggle_markup();
+                                }
+                            }
+                        });
+                        if self.annotating() {
+                            self.annotation_bar(ui);
                         }
                     });
                 });
             });
         self.edit_bar_height = shown.response.rect.height();
+    }
+
+    /// The annotation tools, under the edit tools.
+    fn annotation_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(path) = self.current().cloned() else {
+            return;
+        };
+        let layer = self.layers.get(&path);
+        let can_undo = layer.is_some_and(Layer::can_undo);
+        let can_redo = layer.is_some_and(Layer::can_redo);
+        if let Some(command) = self.markup.bar(ui, can_undo, can_redo) {
+            self.step_annotations(ui.ctx(), command);
+        }
     }
 
     /// Show or hide the tag bar; shown, its field takes the cursor.
@@ -5585,6 +5704,19 @@ pub(crate) enum Icon {
     Check,
     /// A screen with two lines of text: subtitles.
     Subtitles,
+    /// A scribbled line ending in an arrowhead: the annotation tools.
+    Markup,
+    /// A pencil: the freehand tool.
+    Pencil,
+    Highlighter,
+    /// A diagonal line with an arrowhead.
+    LineTool,
+    /// A square and a circle.
+    ShapeTool,
+    /// An eraser block: removes whole marks.
+    Eraser,
+    /// A dashed circle, the brush that rubs out part of a mark.
+    Rub,
 }
 
 /// Icons are drawn as vector paths: no icon font to ship, crisp at any scale.
@@ -5593,7 +5725,12 @@ fn icon(ui: &mut egui::Ui, icon: Icon, tip: &str) -> egui::Response {
 }
 
 /// Icon button that stays highlighted while `selected` (a mode is on).
-fn icon_toggle(ui: &mut egui::Ui, icon: Icon, selected: bool, tip: &str) -> egui::Response {
+pub(crate) fn icon_toggle(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    selected: bool,
+    tip: &str,
+) -> egui::Response {
     icon_button(ui, icon, selected, None, tip)
 }
 
@@ -5694,7 +5831,7 @@ pub(crate) fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, colo
                 stroke,
             ));
         }
-        Icon::Edit => {
+        Icon::Edit | Icon::Pencil => {
             // A pencil on the diagonal, with the line where its tip begins.
             let outline = vec![
                 at(-7.0, 7.0),
@@ -5705,6 +5842,74 @@ pub(crate) fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, colo
             ];
             painter.add(Shape::closed_line(outline, stroke));
             painter.line_segment([at(-3.3, 6.4), at(-6.4, 3.3)], stroke);
+        }
+        Icon::Markup => {
+            let curve: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let x = -7.0 + 12.0 * i as f32 / 16.0;
+                    at(x, 2.0 + 3.5 * (i as f32 * 0.8).sin())
+                })
+                .collect();
+            let end = curve[curve.len() - 1];
+            painter.add(Shape::line(curve, stroke));
+            painter.add(Shape::convex_polygon(
+                vec![end + vec2(2.0, -4.0), end + vec2(5.5, 0.5), end + vec2(1.0, 3.5)],
+                color,
+                Stroke::NONE,
+            ));
+            painter.circle_filled(at(-5.0, -5.0), 1.6, color);
+        }
+        Icon::Highlighter => {
+            // A slanted marker over the line it drew.
+            painter.add(Shape::closed_line(
+                vec![at(-1.0, -7.5), at(5.5, -1.0), at(1.0, 3.5), at(-5.5, -3.0)],
+                stroke,
+            ));
+            painter.add(Shape::line(vec![at(-5.5, -3.0), at(-5.5, 1.0), at(-1.0, 3.5)], stroke));
+            painter.rect_filled(
+                Rect::from_min_size(at(-7.5, 5.5), vec2(15.0, 3.0)),
+                CornerRadius::same(1),
+                color.gamma_multiply(0.55),
+            );
+        }
+        Icon::LineTool => {
+            painter.line_segment([at(-7.0, 7.0), at(4.0, -4.0)], stroke);
+            painter.add(Shape::convex_polygon(
+                vec![at(7.5, -7.5), at(1.5, -6.0), at(6.0, -1.5)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Icon::ShapeTool => {
+            painter.rect_stroke(
+                Rect::from_min_size(at(-8.0, -8.0), vec2(10.0, 10.0)),
+                CornerRadius::same(1),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            painter.circle_stroke(at(3.0, 3.0), 5.0, stroke);
+        }
+        Icon::Eraser => {
+            painter.add(Shape::closed_line(
+                vec![at(-7.0, 2.0), at(0.0, -6.0), at(7.0, 1.0), at(0.0, 8.0)],
+                stroke,
+            ));
+            painter.line_segment([at(-3.2, 5.0), at(3.4, -1.8)], stroke);
+            painter.line_segment([at(-1.0, 8.0), at(7.5, 8.0)], Stroke::new(1.2, color));
+        }
+        Icon::Rub => {
+            painter.add(Shape::dashed_line(
+                &(0..=24)
+                    .map(|i| {
+                        let angle = std::f32::consts::TAU * i as f32 / 24.0;
+                        at(angle.cos() * 6.5, angle.sin() * 6.5)
+                    })
+                    .collect::<Vec<_>>(),
+                stroke,
+                2.5,
+                2.0,
+            ));
+            painter.circle_filled(at(0.0, 0.0), 1.4, color);
         }
         Icon::Trash => {
             painter.line_segment([at(-6.5, -4.5), at(6.5, -4.5)], stroke);

@@ -11,6 +11,11 @@ the new version.
 
 ### Added
 
+- Annotations on photos: pencil, highlighter, line and arrow, shape and two erasers (whole
+  mark, or part of it), with colour, width, opacity, line style (solid, dashed, dotted),
+  arrow, open arrow and dot ends, and shape fill. Marks follow zoom, turns, flips and
+  crops, undo and redo with `Ctrl+Z` and `Ctrl+Shift+Z`, and are burned into the photo on
+  save.
 - Subtitles: `Alt+S` steps through a video's subtitle tracks (Blu-ray PGS, DVD, SubRip, ASS,
   WebVTT, mov_text) and SubRip, ASS or WebVTT files named after it, then off. The choice
   carries to the next video in the same language. On a widescreen film, with its bars

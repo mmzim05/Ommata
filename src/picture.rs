@@ -1,6 +1,7 @@
 //! Still images: background decode with EXIF orientation applied, plus
 //! non-destructive rotate/flip/crop that is only baked into pixels on save.
 
+use crate::annotate::{self, Item};
 use eframe::egui::{Color32, ColorImage, Pos2, Rect, pos2};
 use image::{DynamicImage, ImageDecoder, ImageReader};
 use std::path::Path;
@@ -306,6 +307,18 @@ impl Edit {
         point
     }
 
+    /// Map a point of the original (texture UV) to the edited (rotated and
+    /// flipped) image: the inverse of `to_uv`.
+    pub fn to_edited(self, mut point: Pos2) -> Pos2 {
+        for _ in 0..self.turns {
+            point = pos2(1.0 - point.y, point.x);
+        }
+        if self.flip {
+            point.x = 1.0 - point.x;
+        }
+        point
+    }
+
     /// Bake the edit into `picture`'s pixels.
     pub fn apply(&self, mut picture: DynamicImage) -> DynamicImage {
         picture = match self.turns {
@@ -554,15 +567,21 @@ fn save_dng(src: &Path, dst: &Path, edit: &Edit) -> Result<(), String> {
     dng.close().map_err(text)
 }
 
-/// Re-decode the full-resolution original, apply `edit`, and encode to `dst`
+/// Re-decode the full-resolution original, burn in `annotations`, apply `edit`, and encode to `dst`
 /// in the source's format, keeping EXIF (orientation reset, since it is baked
 /// into the pixels now) and the ICC profile. Camera RAW saves as DNG.
-pub fn save(src: &Path, dst: &Path, edit: &Edit) -> Result<(), String> {
+pub fn save(
+    src: &Path,
+    dst: &Path,
+    edit: &Edit,
+    annotations: &[Item],
+) -> Result<(), String> {
     if is_raw(src) {
         return save_dng(src, dst, edit);
     }
     let (picture, mut exif, icc) = read(src, true)?;
-    let picture = edit.apply(picture);
+    // Before the edit: annotations sit on the photo as it was decoded.
+    let picture = edit.apply(annotate::bake(picture, annotations)?);
     if let Some(chunk) = &mut exif {
         // A chunk without an orientation tag needs no change.
         let _ = image::metadata::Orientation::remove_from_exif_chunk(chunk);
@@ -667,6 +686,22 @@ mod tests {
     }
 
     #[test]
+    fn to_edited_undoes_to_uv() {
+        let point = pos2(0.2, 0.7);
+        for turns in 0..4 {
+            for flip in [false, true] {
+                let edit = Edit {
+                    turns,
+                    flip,
+                    crop: None,
+                };
+                let back = edit.to_edited(edit.to_uv(point));
+                assert!((back - point).length() < 1e-6, "turns {turns} flip {flip}");
+            }
+        }
+    }
+
+    #[test]
     fn rotate_with_flip_matches_pixels() {
         let src = image::RgbImage::from_fn(3, 2, |x, y| image::Rgb([x as u8, y as u8, 0]));
         let mut edit = Edit::default();
@@ -765,7 +800,7 @@ mod raw_tests {
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|_| std::env::temp_dir().join("ommata-test.dng"));
         let started = std::time::Instant::now();
-        super::save(&path, &dst, &edit).unwrap();
+        super::save(&path, &dst, &edit, &[]).unwrap();
         eprintln!("saved DNG in {:?}", started.elapsed());
         let (saved, _, _) = super::read(&dst, true).unwrap();
         let (original, _, _) = super::read(&path, true).unwrap();

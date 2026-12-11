@@ -307,3 +307,102 @@ fn subtitle_screenshots() {
         player.subtitles().due(player.shown_time()).len()
     );
 }
+
+/// Every annotation tool used on a generated photo, then saved and turned:
+/// OMMATA_SHOTS=dir cargo test annotation_screenshots -- --ignored
+#[test]
+#[ignore]
+fn annotation_screenshots() {
+    use crate::annotate::{End, LineStyle};
+    use crate::markup::Tool;
+    let dir = PathBuf::from(std::env::var("OMMATA_SHOTS").unwrap());
+    let photo = dir.join("annotated.png");
+    image::RgbImage::from_fn(1200, 800, |x, y| {
+        let stripe = (x / 100 + y / 100) % 2 == 0;
+        let base = if stripe { 200 } else { 120 };
+        image::Rgb([base, (x * 255 / 1200) as u8, (y * 255 / 800) as u8])
+    })
+    .save(&photo)
+    .unwrap();
+    let mut painter = Painter::new();
+    let ctx = egui::Context::default();
+    let creation = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&creation, Loader::new(), None);
+    app.open_path(&ctx, &photo);
+    let size = [1280, 720];
+    let shot = |name: &str| dir.join(format!("{name}.png"));
+    for _ in 0..50 {
+        shoot(&mut app, &ctx, &mut painter, size, &shot("annotation-open"));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    app.edit_bar = true;
+    app.markup.on = true;
+    assert!(app.annotating(), "annotation tools did not open");
+    let drag = |app: &mut App, painter: &mut Painter, points: &[Pos2], name: &str| {
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let path = shot(name);
+        let first = points[0];
+        let events = vec![egui::Event::PointerMoved(first), button(first, true)];
+        shoot_with(app, &ctx, painter, size, &path, events);
+        for point in &points[1..] {
+            let moved = vec![egui::Event::PointerMoved(*point)];
+            shoot_with(app, &ctx, painter, size, &path, moved);
+        }
+        let last = points[points.len() - 1];
+        shoot_with(app, &ctx, painter, size, &path, vec![button(last, false)]);
+    };
+    app.markup.tool = Tool::Pencil;
+    let wave: Vec<Pos2> = (0..30)
+        .map(|i| pos2(200.0 + i as f32 * 12.0, 300.0 + (i as f32 * 0.5).sin() * 40.0))
+        .collect();
+    drag(&mut app, &mut painter, &wave, "annotation-pencil");
+    app.markup.tool = Tool::Highlighter;
+    drag(&mut app, &mut painter, &[pos2(200.0, 450.0), pos2(500.0, 450.0)], "annotation-highlight");
+    app.markup.tool = Tool::Line;
+    drag(&mut app, &mut painter, &[pos2(600.0, 250.0), pos2(900.0, 330.0)], "annotation-line");
+    app.markup.tool = Tool::Line;
+    app.markup.style = LineStyle::Dashed;
+    app.markup.start = End::Dot;
+    app.markup.end = End::OpenArrow;
+    drag(&mut app, &mut painter, &[pos2(600.0, 400.0), pos2(950.0, 420.0)], "annotation-dashed");
+    app.markup.tool = Tool::Shape;
+    app.markup.style = LineStyle::Solid;
+    drag(&mut app, &mut painter, &[pos2(700.0, 480.0), pos2(900.0, 600.0)], "annotation-shape");
+    app.markup.tool = Tool::Rub;
+    drag(&mut app, &mut painter, &[pos2(300.0, 270.0), pos2(300.0, 340.0)], "annotation-rub");
+    assert_eq!(app.layers[&photo].items().len(), 6);
+    // Turned, the marks go with the photo.
+    app.rotate(true);
+    shoot(&mut app, &ctx, &mut painter, size, &shot("annotation-turned"));
+    app.rotate(false);
+    app.markup.tool = Tool::Eraser;
+    drag(&mut app, &mut painter, &[pos2(800.0, 303.0), pos2(802.0, 304.0)], "annotation-eraser");
+    assert_eq!(app.layers[&photo].items().len(), 5);
+    app.step_annotations(&ctx, crate::markup::Command::Undo);
+    assert_eq!(app.layers[&photo].items().len(), 6);
+    shoot(&mut app, &ctx, &mut painter, size, &shot("annotation-undone"));
+    // Saved as a copy: the marks are in its pixels.
+    let copy = library::edit_copy_path(&photo, None);
+    app.save(&ctx, SaveMode::Copy);
+    for _ in 0..100 {
+        shoot(&mut app, &ctx, &mut painter, size, &shot("annotation-saved"));
+        if app.job.is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let saved = image::open(&copy).expect("saved copy").into_rgb8();
+    let original = image::open(&photo).unwrap().into_rgb8();
+    let changed = saved
+        .pixels()
+        .zip(original.pixels())
+        .filter(|(after, before)| after != before)
+        .count();
+    assert!(changed > 2000, "only {changed} pixels carry marks");
+    assert_eq!(saved.dimensions(), original.dimensions());
+}

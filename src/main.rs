@@ -1,3 +1,4 @@
+mod annotate;
 mod app;
 mod desktop;
 mod fonts;
@@ -6,6 +7,7 @@ mod grain;
 mod heif;
 mod keys;
 mod library;
+mod markup;
 mod media;
 mod picture;
 mod preview;
