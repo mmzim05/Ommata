@@ -9,6 +9,8 @@ the new version.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
 ### Added
 
 - Subtitles: `Alt+S` steps through a video's subtitle tracks (Blu-ray PGS, DVD, SubRip, ASS,
@@ -326,7 +328,8 @@ First release.
 - File-manager thumbnailer.
 - AppImage release build.
 
-[Unreleased]: https://github.com/mmzim05/Ommata/compare/v0.5.5...HEAD
+[Unreleased]: https://github.com/mmzim05/Ommata/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/mmzim05/Ommata/releases/tag/v0.6.0
 [0.5.5]: https://github.com/mmzim05/Ommata/releases/tag/v0.5.5
 [0.5.4]: https://github.com/mmzim05/Ommata/releases/tag/v0.5.4
 [0.5.3]: https://github.com/mmzim05/Ommata/releases/tag/v0.5.3
