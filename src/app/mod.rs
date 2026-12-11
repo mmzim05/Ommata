@@ -43,6 +43,7 @@ mod chrome;
 mod dialogs;
 mod edits;
 mod files;
+mod folder;
 mod input;
 mod keys_ui;
 mod listing;
@@ -50,6 +51,7 @@ mod settings_ui;
 mod timeline;
 
 use self::chrome::*;
+use self::folder::Folder;
 use self::keys_ui::*;
 use self::settings_ui::*;
 use self::timeline::*;
@@ -240,11 +242,9 @@ impl OwnedEditTips {
 pub struct App {
     theme: Theme,
     loader: Loader,
-    files: Vec<PathBuf>,
-    index: usize,
-    /// Direction of the last step through the folder (1 or -1): trashing a
-    /// file moves on the same way.
-    last_step: isize,
+    /// The folder being browsed: its files, the position in them, and the
+    /// tags, rating and label of each.
+    folder: Folder,
     images: HashMap<PathBuf, Slot>,
     player: Option<(PathBuf, Player)>,
     /// Textures of the player's frames and hover thumbnails.
@@ -315,16 +315,8 @@ pub struct App {
     rebinding: Option<Rebind>,
     /// The new name being typed for the current file.
     rename: Option<Rename>,
-    /// Every file in the folder; `files` is the part the filter lets through.
-    listing: Vec<PathBuf>,
-    /// Tags, rating and label per file, from the sidecars.
-    meta: HashMap<PathBuf, Meta>,
-    /// Files tagged this session: a folder scan still running must not
-    /// overwrite them with what their sidecar said before.
-    meta_written: std::collections::HashSet<PathBuf>,
     meta_sender: Sender<Vec<(PathBuf, Meta)>>,
     meta_receiver: Receiver<Vec<(PathBuf, Meta)>>,
-    filter: Filter,
     /// Every tag used before, in any folder (see `tags::load_list`).
     tag_list: std::collections::BTreeSet<String>,
     /// The new tag being typed in the tag bar or Edit tags.
@@ -429,9 +421,7 @@ impl App {
         let mut app = Self {
             theme: Theme::new(ctx),
             loader,
-            files: Vec::new(),
-            index: 0,
-            last_step: 1,
+            folder: Folder::default(),
             images: HashMap::new(),
             player: None,
             view: VideoView::default(),
@@ -473,12 +463,8 @@ impl App {
             page: None,
             rebinding: None,
             rename: None,
-            listing: Vec::new(),
-            meta: HashMap::new(),
-            meta_written: Default::default(),
             meta_sender,
             meta_receiver,
-            filter: Filter::default(),
             tag_list: tags::load_list(),
             tag_input: String::new(),
             list_input: String::new(),
@@ -541,13 +527,13 @@ impl App {
         let mut scanned = false;
         while let Ok(read) = self.meta_receiver.try_recv() {
             for (path, meta) in read {
-                if !self.meta_written.contains(&path) {
-                    self.meta.insert(path, meta);
+                if !self.folder.meta_written.contains(&path) {
+                    self.folder.meta.insert(path, meta);
                 }
             }
             scanned = true;
         }
-        if scanned && self.filter.is_active() {
+        if scanned && self.folder.filter.is_active() {
             self.apply_filter(ctx, None);
         }
         while let Ok((path, image)) = self.poster_receiver.try_recv() {
@@ -606,8 +592,8 @@ impl App {
                         if let Err(error) = sidecar::follow_rename(&job.src, &out) {
                             eprintln!("ommata: tags of {}: {error}", job.src.display());
                         }
-                        if let Some(meta) = self.meta.remove(&job.src) {
-                            self.meta.insert(out.clone(), meta);
+                        if let Some(meta) = self.folder.meta.remove(&job.src) {
+                            self.folder.meta.insert(out.clone(), meta);
                         }
                     }
                     self.edits.remove(&job.src);

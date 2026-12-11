@@ -93,7 +93,7 @@ fn photos_open_edit_and_save() {
         saved.height()
     );
 
-    let index = app.files.iter().position(|path| path == &b).unwrap();
+    let index = app.folder.files.iter().position(|path| path == &b).unwrap();
     app.go(&ctx, index);
     pump(&mut app, &ctx, |app| app.current() == Some(&b));
     assert_eq!(app.current(), Some(&b));
