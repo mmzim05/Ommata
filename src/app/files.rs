@@ -199,8 +199,8 @@ impl App {
         if let Err(error) = sidecar::follow_rename(&old, &new) {
             self.notify(ctx, format!("Renamed, but its tags stayed behind: {error}"));
         }
-        if let Some(meta) = self.meta.remove(&old) {
-            self.meta.insert(new.clone(), meta);
+        if let Some(meta) = self.folder.meta.remove(&old) {
+            self.folder.meta.insert(new.clone(), meta);
         }
         if let Some(slot) = self.images.remove(&old) {
             self.images.insert(new.clone(), slot);
@@ -250,7 +250,7 @@ impl App {
                 // Network shares (SMB, SFTP) have no trash: offer to delete
                 // for good, as Files does.
                 self.confirm_delete = Some(error.to_string());
-                self.go(ctx, self.index);
+                self.go(ctx, self.folder.index);
             }
         }
     }
@@ -275,7 +275,7 @@ impl App {
             }
             Err(error) => {
                 self.notify(ctx, format!("Couldn't delete: {error}"));
-                self.go(ctx, self.index);
+                self.go(ctx, self.folder.index);
             }
         }
     }
@@ -285,13 +285,17 @@ impl App {
         self.edits.remove(path);
         self.trims.remove(path);
         self.images.remove(path);
-        self.meta.remove(path);
-        self.listing.retain(|file| file != path);
-        self.files.remove(self.index);
+        self.folder.meta.remove(path);
+        self.folder.listing.retain(|file| file != path);
+        self.folder.files.remove(self.folder.index);
         self.notify(ctx, message);
         self.go(
             ctx,
-            after_removal(self.index, self.files.len(), self.last_step),
+            after_removal(
+                self.folder.index,
+                self.folder.files.len(),
+                self.folder.last_step,
+            ),
         );
     }
 

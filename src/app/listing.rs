@@ -22,14 +22,18 @@ impl App {
         listing: Vec<PathBuf>,
         focus: Option<&Path>,
     ) {
-        self.listing = listing;
+        self.folder.listing = listing;
         self.load_meta(ctx);
         self.apply_filter(ctx, focus.map(Path::to_path_buf));
     }
 
     /// Read the sidecars of every file in the listing on a background thread.
     pub(super) fn load_meta(&mut self, ctx: &egui::Context) {
-        let (files, sender, ctx) = (self.listing.clone(), self.meta_sender.clone(), ctx.clone());
+        let (files, sender, ctx) = (
+            self.folder.listing.clone(),
+            self.meta_sender.clone(),
+            ctx.clone(),
+        );
         std::thread::spawn(move || {
             let read = files
                 .into_iter()
@@ -45,14 +49,15 @@ impl App {
     }
 
     pub(super) fn meta_of(&self, path: &Path) -> Meta {
-        self.meta.get(path).cloned().unwrap_or_default()
+        self.folder.meta_of(path)
     }
 
     /// Every tag in the folder's sidecars.
     pub(super) fn folder_tags(&self) -> std::collections::BTreeSet<String> {
-        self.listing
+        self.folder
+            .listing
             .iter()
-            .filter_map(|path| self.meta.get(path))
+            .filter_map(|path| self.folder.meta.get(path))
             .flat_map(|meta| meta.tags.iter().cloned())
             .collect()
     }
@@ -60,11 +65,12 @@ impl App {
     /// How many files the filter lets through, of how many.
     pub(super) fn filter_count(&self) -> (usize, usize) {
         let matching = self
+            .folder
             .listing
             .iter()
-            .filter(|path| self.filter.matches(&self.meta_of(path)))
+            .filter(|path| self.folder.filter.matches(&self.meta_of(path)))
             .count();
-        (matching, self.listing.len())
+        (matching, self.folder.listing.len())
     }
 
     /// Narrow `files` to the listing's matches, staying on `keep` (or the
@@ -72,14 +78,11 @@ impl App {
     /// so tagging a file never jumps away from it. With no match at all the
     /// whole folder stays browsable.
     pub(super) fn apply_filter(&mut self, ctx: &egui::Context, keep: Option<PathBuf>) {
-        let keep = keep.or_else(|| self.current().cloned());
-        let (files, index) = tags::narrow(&self.listing, keep.as_deref(), &self.filter, |path| {
-            self.meta_of(path)
-        });
-        let same = files.get(index) == self.current() && !self.files.is_empty();
-        self.files = files;
+        let (files, index) = self.folder.narrowed(keep);
+        let same = files.get(index) == self.current() && !self.folder.files.is_empty();
+        self.folder.files = files;
         if same {
-            self.index = index;
+            self.folder.index = index;
         } else {
             self.go(ctx, index);
         }
@@ -124,8 +127,8 @@ impl App {
     pub(super) fn set_meta(&mut self, ctx: &egui::Context, path: &Path, meta: Meta) {
         match sidecar::write(path, &meta) {
             Ok(()) => {
-                self.meta_written.insert(path.to_path_buf());
-                self.meta.insert(path.to_path_buf(), meta);
+                self.folder.meta_written.insert(path.to_path_buf());
+                self.folder.meta.insert(path.to_path_buf(), meta);
             }
             Err(error) => self.notify(ctx, format!("Couldn't save tags: {error}")),
         }
@@ -254,7 +257,7 @@ impl App {
     }
 
     pub(super) fn current(&self) -> Option<&PathBuf> {
-        self.files.get(self.index)
+        self.folder.current()
     }
 
     pub(super) fn current_kind(&self) -> Option<Kind> {
@@ -268,17 +271,17 @@ impl App {
 
     /// Show file `index`: start or reuse decodes, preload neighbours, drop the rest.
     pub(super) fn go(&mut self, ctx: &egui::Context, index: usize) {
-        if self.files.is_empty() {
+        if self.folder.files.is_empty() {
             self.player = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Title("Ommata".into()));
             return;
         }
-        self.index = index.min(self.files.len() - 1);
+        self.folder.index = index.min(self.folder.files.len() - 1);
         self.zoom = None;
         self.pan = Vec2::ZERO;
         self.crop = None;
         self.drag = None;
-        let path = self.files[self.index].clone();
+        let path = self.folder.files[self.folder.index].clone();
         self.trim_mode = self.trims.contains_key(&path);
 
         let keep = self.neighbourhood();
@@ -315,11 +318,7 @@ impl App {
 
     /// The current file and the ones either side of it.
     pub(super) fn neighbourhood(&self) -> Vec<PathBuf> {
-        let count = self.files.len();
-        [count - 1, 0, 1]
-            .iter()
-            .map(|offset| self.files[(self.index + offset) % count].clone())
-            .collect()
+        self.folder.neighbourhood()
     }
 
     /// Start decoding the current file and preloading its neighbours: the
@@ -392,17 +391,13 @@ impl App {
     }
 
     pub(super) fn step(&mut self, ctx: &egui::Context, delta: isize) {
-        self.last_step = delta.signum();
+        self.folder.last_step = delta.signum();
         // Tags may have changed since the filter last ran.
-        if self.filter.is_active() {
+        if self.folder.filter.is_active() {
             self.apply_filter(ctx, None);
         }
-        if self.files.len() > 1 {
-            let count = self.files.len() as isize;
-            self.go(
-                ctx,
-                (self.index as isize + delta).rem_euclid(count) as usize,
-            );
+        if let Some(index) = self.folder.step_target(delta) {
+            self.go(ctx, index);
         }
     }
 

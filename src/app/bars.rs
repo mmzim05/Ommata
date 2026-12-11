@@ -217,13 +217,17 @@ impl App {
                 .circle_filled(dot.center(), 3.5, palette.accent);
             response.on_hover_text("Unsaved edits");
         }
-        if self.files.len() > 1 {
+        if self.folder.files.len() > 1 {
             ui.label(
-                egui::RichText::new(format!("{} / {}", self.index + 1, self.files.len()))
-                    .color(palette.muted),
+                egui::RichText::new(format!(
+                    "{} / {}",
+                    self.folder.index + 1,
+                    self.folder.files.len()
+                ))
+                .color(palette.muted),
             );
         }
-        if self.filter.is_active() {
+        if self.folder.filter.is_active() {
             let (matching, total) = self.filter_count();
             let filter_tip = self.tip("Filter", Action::Filter);
             let text =

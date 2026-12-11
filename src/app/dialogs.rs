@@ -18,7 +18,7 @@ impl App {
         let mut meta = current.as_deref().map(|path| self.meta_of(path));
         let mut panel_change = None;
         let mut settings_change = None;
-        let mut filter = self.filter.clone();
+        let mut filter = self.folder.filter.clone();
         let mut filter_changed = false;
         let count = self.filter_count();
         let mut tag_input = std::mem::take(&mut self.tag_input);
@@ -237,7 +237,7 @@ impl App {
             None => {}
         }
         if filter_changed {
-            self.filter = filter;
+            self.folder.filter = filter;
             self.apply_filter(ctx, None);
         }
         if new_settings != settings {
