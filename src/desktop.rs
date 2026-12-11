@@ -71,10 +71,11 @@ fn default_apps(text: &str) -> std::collections::HashMap<&str, &str> {
     for line in text.lines().map(str::trim) {
         if line.starts_with('[') {
             in_defaults = line == "[Default Applications]";
-        } else if in_defaults && let Some((kind, apps)) = line.split_once('=') {
-            if let Some(first) = apps.split(';').map(str::trim).find(|app| !app.is_empty()) {
-                defaults.insert(kind.trim(), first);
-            }
+        } else if in_defaults
+            && let Some((kind, apps)) = line.split_once('=')
+            && let Some(first) = apps.split(';').map(str::trim).find(|app| !app.is_empty())
+        {
+            defaults.insert(kind.trim(), first);
         }
     }
     defaults

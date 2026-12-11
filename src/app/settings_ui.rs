@@ -8,20 +8,31 @@ pub(super) enum SettingsChange {
     List(tags::ListChange),
 }
 
-/// A tab of Settings other than Keybinds. `list` is the tag list,
-/// `folder` the current folder's tags, `list_input` the tag being typed for
-/// the list.
+/// The tag sets the Settings page edits.
+pub(super) struct TagSets<'a> {
+    /// The tag list.
+    pub(super) list: &'a std::collections::BTreeSet<String>,
+    /// The current folder's tags.
+    pub(super) folder: &'a std::collections::BTreeSet<String>,
+    /// The tag being typed for the list.
+    pub(super) input: &'a mut String,
+}
+
+/// A tab of Settings other than Keybinds.
 pub(super) fn settings_ui(
     ui: &mut egui::Ui,
     tab: SettingsTab,
     settings: &mut Settings,
-    list: &std::collections::BTreeSet<String>,
-    folder: &std::collections::BTreeSet<String>,
-    list_input: &mut String,
+    sets: TagSets<'_>,
     is_default: bool,
     subtitles: SubtitleUi<'_>,
     palette: &ommata_ui::theme::Palette,
 ) -> Option<SettingsChange> {
+    let TagSets {
+        list,
+        folder,
+        input: list_input,
+    } = sets;
     ui.spacing_mut().interact_size.y = 20.0;
     ui.spacing_mut().slider_width = 160.0;
     let hint = |ui: &mut egui::Ui, text: &str| {

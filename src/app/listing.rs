@@ -374,11 +374,11 @@ impl App {
     pub(super) fn wave_columns(&mut self, columns: usize, duration: f64) -> Option<&[f32]> {
         let (_, waveform) = self.wave.as_ref()?;
         // A waveform being scanned shows the parts scanned so far.
-        if waveform.none.load(Relaxed) || waveform.len() == 0 {
+        if waveform.none.load(Relaxed) || waveform.revision() == 0 {
             return None;
         }
         let smooth = self.settings.wave_smooth;
-        let key = (columns, smooth.to_bits(), waveform.len());
+        let key = (columns, smooth.to_bits(), waveform.revision());
         if self
             .wave_cache
             .as_ref()

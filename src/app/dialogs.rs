@@ -140,9 +140,11 @@ impl App {
                                         ui,
                                         tab,
                                         &mut new_settings,
-                                        &self.tag_list,
-                                        &known,
-                                        &mut self.list_input,
+                                        TagSets {
+                                            list: &self.tag_list,
+                                            folder: &known,
+                                            input: &mut self.list_input,
+                                        },
                                         is_default,
                                         SubtitleUi {
                                             family: self.subtitle_font.family(&new_settings_font),

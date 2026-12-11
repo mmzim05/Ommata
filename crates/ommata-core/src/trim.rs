@@ -806,7 +806,7 @@ fn export_inner(
             .add_stream(ff::encoder::find(ff::codec::Id::None))
             .map_err(to_text)?;
         out_stream.set_parameters(in_stream.parameters());
-        if in_stream.index() == video_index && turns % 4 != 0 {
+        if in_stream.index() == video_index && !turns.is_multiple_of(4) {
             set_display_turns(&mut out_stream, (display_turns(&in_stream) + turns) % 4)?;
         }
         keep_codec_tag_if_valid(tags, &mut out_stream);

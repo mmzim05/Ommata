@@ -630,8 +630,7 @@ fn edit_tag(
                 .collect();
         let last = attributes
             .iter()
-            .filter(|(key, _)| key.starts_with(b"xmlns"))
-            .last()
+            .rfind(|(key, _)| key.starts_with(b"xmlns"))
             .or(attributes.last())
             .and_then(|(key, value)| span(&content, key, value));
         let (at, indent, quote) = match last {

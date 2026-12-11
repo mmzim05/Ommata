@@ -90,7 +90,7 @@ impl Waveform {
 
     /// Number of buckets scanned and samples taken so far, which changes
     /// whenever the drawn waveform would.
-    pub fn len(&self) -> usize {
+    pub fn revision(&self) -> usize {
         self.scanned.load(Relaxed) + self.sampled.load(Relaxed)
     }
 

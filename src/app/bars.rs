@@ -279,7 +279,7 @@ impl App {
                 {
                     self.save(ctx, SaveMode::Copy);
                 }
-                if filled_button(ui, "Save", palette.accent, &palette)
+                if filled_button(ui, "Save", palette.accent, palette)
                     .on_hover_text("Overwrite the original (Ctrl+S)")
                     .clicked()
                 {
