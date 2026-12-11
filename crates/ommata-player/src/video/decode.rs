@@ -117,7 +117,7 @@ pub(super) fn decode(
     shared
         .subtitles
         .set_tracks(crate::subtitle::tracks(&input, path), video_size);
-    lock(&shared.state).info = Some(Ok(info));
+    shared.set_info(Ok(info));
     waker.wake();
     let mut subtitle_decoder: Option<StreamDecoder> = None;
 
@@ -478,7 +478,7 @@ pub(super) fn decode(
         }
 
         if packet.is_none() {
-            lock(&shared.state).eof = true;
+            shared.mark_eof();
             waker.wake();
         }
     }

@@ -124,7 +124,7 @@ pub(super) fn decode_audio(
         audio_rate: audio.rate(),
         byte_rate: 0.0,
     });
-    lock(&shared.state).info = Some(Ok(info));
+    shared.set_info(Ok(info));
     waker.wake();
     // SAFETY: plain field read on a live, opened context.
     let guessed = unsafe { (*input.as_ptr()).duration_estimation_method }
@@ -190,7 +190,7 @@ pub(super) fn decode_audio(
         }
         audio.drain(shared, serial, skip_until, start_offset);
         if packet.is_none() {
-            lock(&shared.state).eof = true;
+            shared.mark_eof();
             waker.wake();
         }
     }

@@ -146,6 +146,15 @@ pub trait Screen {
 }
 
 #[derive(Default)]
+/// What the player and its decoder thread share, behind `Shared::state`.
+///
+/// The protocol: the player asks for a seek (`Shared::request_seek`), which
+/// raises `serial`, drops the queued frames and wakes the decoder. The
+/// decoder takes the request, decodes frames stamped with that serial and
+/// queues them; frames of an older serial are dropped on both sides. The
+/// queue stays a mutex and a condition variable because its limits count
+/// bytes and audio, which a channel can't express. Everything else goes
+/// through the methods on `Shared` below, so the locking lives here.
 struct State {
     frames: VecDeque<VideoFrame>,
     seek: Option<Seek>,
@@ -183,6 +192,49 @@ struct Shared {
     playhead: AtomicU64,
     /// Set by a seek: the bars are measured again at once.
     sought: AtomicBool,
+}
+
+impl Shared {
+    /// Ask the decoder for a seek: a new serial, no queued frames, and the
+    /// decoder woken. Returns the serial the new frames will carry.
+    fn request_seek(&self, time: f64, exact: bool) -> u64 {
+        let mut state = lock(&self.state);
+        state.serial += 1;
+        state.seek = Some(Seek { time, exact });
+        state.frames.clear();
+        state.eof = false;
+        let serial = state.serial;
+        drop(state);
+        self.wake.notify_all();
+        serial
+    }
+
+    /// Tell the decoder to stop, and give up any wait on the network.
+    fn quit(&self) {
+        lock(&self.state).quit = true;
+        self.closing.store(true, Relaxed);
+        self.wake.notify_all();
+    }
+
+    /// Whether the decoder has read to the end of the file.
+    fn at_eof(&self) -> bool {
+        lock(&self.state).eof
+    }
+
+    /// The decoder has read to the end of the file.
+    fn mark_eof(&self) {
+        lock(&self.state).eof = true;
+    }
+
+    /// The decoder opened the file: its stream details, or why it couldn't.
+    fn set_info(&self, info: Result<Arc<Info>, String>) {
+        lock(&self.state).info = Some(info);
+    }
+
+    /// The stream details, once, when the decoder has set them.
+    fn take_info(&self) -> Option<Result<Arc<Info>, String>> {
+        lock(&self.state).info.take()
+    }
 }
 
 /// One open video: decode thread, audio output and the frame on screen.
@@ -508,17 +560,10 @@ impl Player {
     }
 
     fn send_seek(&mut self, time: f64, exact: bool) {
-        let mut state = lock(&self.shared.state);
-        state.serial += 1;
-        self.serial = state.serial;
-        state.seek = Some(Seek { time, exact });
-        state.frames.clear();
-        state.eof = false;
-        drop(state);
+        self.serial = self.shared.request_seek(time, exact);
         self.shared.audio.serial.store(self.serial, Relaxed);
         self.shared.audio.clear();
         self.shared.audio.pos.store(time.to_bits(), Relaxed);
-        self.shared.wake.notify_all();
         self.position = time;
         self.played_from = time;
         self.set_clock(time);
@@ -552,7 +597,7 @@ impl Player {
     /// frame is due.
     pub fn update(&mut self, screen: &mut dyn Screen) -> Option<Duration> {
         if self.info.is_none() && self.error.is_none() {
-            match lock(&self.shared.state).info.take() {
+            match self.shared.take_info() {
                 Some(Ok(info)) => {
                     if let Some(rate) = info.audio_rate {
                         self.shared.audio.rate.store(rate, Relaxed);
@@ -779,7 +824,7 @@ impl Player {
     /// rests the screen holds until the exact frame is decoded, so catching up
     /// through a long GOP never plays out on screen.
     fn update_drag(&mut self, screen: &mut dyn Screen) -> Option<Duration> {
-        let at_end = lock(&self.shared.state).eof;
+        let at_end = self.shared.at_eof();
         let moving = self.scrub_moved.elapsed() < DRAG_SETTLE;
         let cache = lock(&self.shared.cache);
         let best = cache.best(self.scrub_time);
@@ -804,9 +849,7 @@ impl Player {
 impl Drop for Player {
     fn drop(&mut self) {
         lock(&self.shared.cache).clear();
-        lock(&self.shared.state).quit = true;
-        self.shared.closing.store(true, Relaxed);
-        self.shared.wake.notify_all();
+        self.shared.quit();
         self.stream = None;
         // Detach rather than join: closing a file must never stall the UI.
         drop(self.thread.take());
