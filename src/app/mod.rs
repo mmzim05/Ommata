@@ -967,3 +967,7 @@ mod save_tests {
 #[cfg(test)]
 #[path = "../../tools/screenshots.rs"]
 mod screenshots;
+
+#[cfg(test)]
+#[path = "../../tools/smoke.rs"]
+mod smoke;
