@@ -41,7 +41,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: target/ffmpeg
-          key: ffmpeg-${{ runner.os }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+          key: ffmpeg-v2-${{ runner.os }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
 
       - name: Build FFmpeg
         if: steps.ffmpeg.outputs.cache-hit != 'true'
