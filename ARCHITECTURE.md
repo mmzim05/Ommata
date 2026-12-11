@@ -1,0 +1,81 @@
+# Architecture
+
+Ommata is a Cargo workspace. Each crate works without the ones above it in the
+list below, so other apps can reuse the picture code, the player or the widgets.
+Cargo enforces the direction: a lower crate can't name a higher one.
+
+```
+ommata (binary)
+  ├── ommata-render ── ommata-player ── ommata-core
+  └── ommata-ui ─────────────────────── ommata-core
+```
+
+## ommata-core
+
+Everything that needs neither a window nor a graphics device.
+
+- `picture`: decodes photos (including RAW through `rawler`), applies edits, saves.
+- `heif`: HEIC and AVIF through FFmpeg.
+- `sidecar`: reads and writes XMP sidecars (rating, label, tags).
+- `library`: file kinds, folder listing, atomic writes, copy names.
+- `trim`: lossless and frame-exact video trimming.
+- `crop`: the crop rectangle's rules (aspect, dragging), with no drawing.
+- `readahead`: a read-ahead file reader for slow disks and network shares.
+- `ffmpeg`: small FFmpeg helpers the decoders share.
+- `bitmap`, `waker`: neutral types so other crates need no UI toolkit.
+
+May depend on: FFmpeg, `image`, `rawler`, `emath`. Must not depend on egui or wgpu.
+
+## ommata-player
+
+A headless player. It decodes video, audio, subtitles, the waveform and hover
+thumbnails, and hands finished frames to a `Screen` (a trait defined in
+`video`). It never draws.
+
+- `video`: the `Player`, the decoder thread, the frame cache, audio output.
+- `vaapi`: VA-API hardware decoding and the DMA-BUF export.
+- `grain`: AV1 film grain parameters.
+- `subtitle`, `waveform`, `preview`: the other streams.
+
+May depend on: `ommata-core`, FFmpeg, `cpal`, `emath`. Must not depend on egui or wgpu.
+
+## ommata-render
+
+Draws what the player produces. It implements `Screen` for egui.
+
+- `gpu`: Vulkan (wgpu). Imports VA-API frames without copying, converts and tone
+  maps them, applies film grain.
+- `screen`: the egui glue (`VideoView`) that turns frames and pictures into textures.
+
+May depend on: `ommata-player`, wgpu, egui.
+
+## ommata-ui
+
+The app's look and shared widgets: theme, fonts, key bindings, settings, the tag
+bar, icons, buttons and the crop controls.
+
+May depend on: `ommata-core`, egui. Must not depend on the player or the renderer.
+
+## ommata (the binary)
+
+`src/app/` wires the crates together: `mod.rs` holds the state and the update loop,
+and one module each for the file listing, saving, editing, input, the canvas, the
+bars, the dialogs, the timeline and the settings pages. `desktop`, `media` and
+`update` handle the desktop environment, media keys and self-update.
+
+## Threads
+
+The UI thread owns the app state. Background threads (photo loads, the decoder, audio,
+waveform, previews) report back through channels or shared state and call a `Waker`
+so the UI draws a new frame. See #37 for the plan to use channels everywhere.
+
+## Checks
+
+`scripts/check.sh` runs formatting, clippy with warnings denied and the tests. CI runs
+it on every push to `main` and every pull request. Tests that need a GPU or a VA-API
+driver are `#[ignore]`d and run locally. `cargo test smoke` drives the whole app in
+process, without a window.
+
+## Decisions
+
+The main decisions are in [docs/decisions](docs/decisions): the workspace split, the `Screen` trait, static FFmpeg, Vulkan only and the check script.

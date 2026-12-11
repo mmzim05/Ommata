@@ -254,6 +254,8 @@ the picture code or the widgets can be reused in another app.
 | `ommata-ui` | Theme, fonts, key bindings, settings, tag bar, icons, crop controls | egui |
 | `ommata` | The window: `App` wires the crates together | all of them |
 
+See [ARCHITECTURE.md](ARCHITECTURE.md) for what each crate owns and the decisions behind the layout.
+
 `cargo test` runs the tests of every crate. A crate can be tested alone, for example
 `cargo test -p ommata-core`.
 
