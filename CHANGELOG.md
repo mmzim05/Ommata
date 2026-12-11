@@ -27,6 +27,10 @@ the new version.
   `vulkan-intel` or NVIDIA's own). Video still decodes on the GPU and goes straight to the
   screen without passing through the CPU.
 - Double-clicking a photo or video fits it to the window again instead of going fullscreen.
+- Under the hood, Ommata is now a Cargo workspace of reusable crates (`ommata-core`, `ommata-player`,
+  `ommata-render`, `ommata-ui`), `app.rs` and the video and GPU code are split into modules, and
+  every push is checked by CI (formatting, clippy and tests). See ARCHITECTURE.md. Nothing changes
+  for users.
 - A photo's rotate, flip and crop buttons moved under one Edit button (a pencil) in the top
   bar, which opens a bar of the photo's tools. The keys are unchanged.
 - Trim handles are bars square on the side facing the kept part and rounded on the outside,
