@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config meson ninja-build nasm clang \
+            libva-dev libx264-dev libx265-dev libsvtav1enc-dev \
+            libasound2-dev libxkbcommon-dev libwayland-dev libx11-dev \
+            libxcb1-dev libvulkan-dev libnuma-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # The static FFmpeg takes minutes to build; rebuild it only when the
+      # script changes.
+      - name: Cache FFmpeg
+        id: ffmpeg
+        uses: actions/cache@v4
+        with:
+          path: target/ffmpeg
+          key: ffmpeg-${{ runner.os }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+
+      - name: Build FFmpeg
+        if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: ./scripts/build-ffmpeg.sh
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check
+        run: ./scripts/check.sh
