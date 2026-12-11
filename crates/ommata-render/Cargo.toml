@@ -5,7 +5,6 @@ edition = "2024"
 description = "Draws Ommata's frames with Vulkan (wgpu) and turns them into egui textures"
 license = "GPL-3.0-or-later"
 publish = false
-build = "../../build.rs"
 
 # Released with the app, not on its own.
 [package.metadata.release]
