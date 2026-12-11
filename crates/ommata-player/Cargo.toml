@@ -5,7 +5,6 @@ edition = "2024"
 description = "Ommata's headless player: video, audio, subtitles, waveform and thumbnails"
 license = "GPL-3.0-or-later"
 publish = false
-build = "../../build.rs"
 
 # Released with the app, not on its own.
 [package.metadata.release]
