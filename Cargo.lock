@@ -3120,7 +3120,7 @@ dependencies = [
 
 [[package]]
 name = "ommata"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "eframe",
  "ffmpeg-next",

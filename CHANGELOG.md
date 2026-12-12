@@ -9,6 +9,8 @@ the new version.
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-12
+
 ### Added
 
 - `ommata-embed`, the player as an egui widget for other apps: a themeable control bar
@@ -352,7 +354,8 @@ First release.
 - File-manager thumbnailer.
 - AppImage release build.
 
-[Unreleased]: https://github.com/mmzim05/Ommata/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/mmzim05/Ommata/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/mmzim05/Ommata/releases/tag/v0.6.1
 [0.6.0]: https://github.com/mmzim05/Ommata/releases/tag/v0.6.0
 [0.5.5]: https://github.com/mmzim05/Ommata/releases/tag/v0.5.5
 [0.5.4]: https://github.com/mmzim05/Ommata/releases/tag/v0.5.4
