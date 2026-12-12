@@ -162,7 +162,9 @@ impl App {
         let plain = modifiers.is_none();
         match key {
             Key::Escape => {
-                if self.crop.is_some() {
+                if self.slideshow.on {
+                    self.toggle_slideshow(ctx);
+                } else if self.crop.is_some() {
                     self.crop = None;
                 } else if self.markup.drawing() {
                     self.markup.cancel();
@@ -256,6 +258,7 @@ impl App {
                 }
             }
             Action::Fullscreen => toggle_fullscreen(ctx),
+            Action::Slideshow => self.toggle_slideshow(ctx),
             Action::Help => self.page = Some(Page::Help(HelpTab::Keys)),
             Action::Trash => self.ask_trash(ctx),
             Action::Rename => self.start_rename(),

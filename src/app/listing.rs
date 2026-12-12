@@ -319,7 +319,10 @@ impl App {
 
     /// The current file and the ones either side of it.
     pub(super) fn neighbourhood(&self) -> Vec<PathBuf> {
-        self.folder.neighbourhood()
+        let mut keep = self.folder.neighbourhood();
+        // The slideshow's next file loads ahead like a neighbour.
+        keep.extend(self.slideshow.upcoming.clone());
+        keep
     }
 
     /// Start decoding the current file and preloading its neighbours: the

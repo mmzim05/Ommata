@@ -38,6 +38,24 @@ pub struct Settings {
     pub subtitle_outline: f32,
     /// Opacity of the dark box behind text subtitles, 0 = none.
     pub subtitle_background: f32,
+    /// Which file a slideshow shows next.
+    pub slideshow_order: SlideshowOrder,
+    /// Seconds a photo stays up in a slideshow.
+    pub slideshow_seconds: f32,
+    /// Keep the top bar hidden during a slideshow.
+    pub slideshow_hide_top: bool,
+    /// Keep the progress bar hidden during a slideshow.
+    pub slideshow_hide_progress: bool,
+}
+
+/// The order of a slideshow.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SlideshowOrder {
+    /// Each file at random, none twice before every file has been shown.
+    Random,
+    /// By date (the file's modified time), from the open file.
+    #[default]
+    Sequential,
 }
 
 /// Yellow subtitles, as the old Yellow style drew them.
@@ -75,6 +93,10 @@ impl Default for Settings {
             subtitle_outline_color: [0, 0, 0],
             subtitle_outline: 1.0,
             subtitle_background: 0.0,
+            slideshow_order: SlideshowOrder::Sequential,
+            slideshow_seconds: 5.0,
+            slideshow_hide_top: false,
+            slideshow_hide_progress: false,
         }
     }
 }
@@ -168,6 +190,18 @@ impl Settings {
                     settings.subtitle_background =
                         value.parse().unwrap_or(settings.subtitle_background);
                 }
+                "slideshow_order" => {
+                    settings.slideshow_order = match value {
+                        "random" => SlideshowOrder::Random,
+                        _ => SlideshowOrder::Sequential,
+                    };
+                }
+                "slideshow_seconds" => {
+                    settings.slideshow_seconds =
+                        value.parse().unwrap_or(settings.slideshow_seconds);
+                }
+                "slideshow_hide_top" => settings.slideshow_hide_top = value == "true",
+                "slideshow_hide_progress" => settings.slideshow_hide_progress = value == "true",
                 _ => {}
             }
         }
@@ -182,6 +216,7 @@ impl Settings {
         self.subtitle_size = self.subtitle_size.clamp(0.5, 2.0);
         self.subtitle_outline = self.subtitle_outline.clamp(0.0, 3.0);
         self.subtitle_background = self.subtitle_background.clamp(0.0, 1.0);
+        self.slideshow_seconds = self.slideshow_seconds.clamp(1.0, 60.0);
         self
     }
 
@@ -207,7 +242,8 @@ impl Settings {
                 "check_updates = {}\nwaveform = {}\nwave_style = {}\nwave_min = {}\n\
                  wave_max = {}\nwave_smooth = {}\nsubtitle_size = {}\nsubtitle_font = {}\n\
                  subtitle_color = {}\nsubtitle_outline_color = {}\nsubtitle_outline = {}\n\
-                 subtitle_background = {}\n",
+                 subtitle_background = {}\nslideshow_order = {}\nslideshow_seconds = {}\n\
+                 slideshow_hide_top = {}\nslideshow_hide_progress = {}\n",
                 self.check_updates,
                 self.waveform,
                 if self.wave_filled { "filled" } else { "bars" },
@@ -219,7 +255,14 @@ impl Settings {
                 hex(self.subtitle_color),
                 hex(self.subtitle_outline_color),
                 self.subtitle_outline,
-                self.subtitle_background
+                self.subtitle_background,
+                match self.slideshow_order {
+                    SlideshowOrder::Random => "random",
+                    SlideshowOrder::Sequential => "sequential",
+                },
+                self.slideshow_seconds,
+                self.slideshow_hide_top,
+                self.slideshow_hide_progress
             )
             + &self.keys.to_settings()
     }
@@ -242,6 +285,10 @@ mod tests {
         settings.subtitle_outline_color = [10, 20, 30];
         settings.subtitle_outline = 1.5;
         settings.subtitle_background = 0.5;
+        settings.slideshow_order = SlideshowOrder::Random;
+        settings.slideshow_seconds = 8.0;
+        settings.slideshow_hide_top = true;
+        settings.slideshow_hide_progress = true;
         settings.keys.set(crate::keys::Action::Mute, Vec::new());
         assert_eq!(Settings::parse(&settings.to_text()), settings);
     }

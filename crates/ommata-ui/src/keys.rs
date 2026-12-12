@@ -59,6 +59,8 @@ pub enum Action {
     Fit,
     ActualSize,
     Fullscreen,
+    /// Start or stop the slideshow.
+    Slideshow,
     Help,
     Save,
     SaveCopy,
@@ -113,6 +115,7 @@ impl Action {
             Fit,
             ActualSize,
             Fullscreen,
+            Slideshow,
             Help,
             Save,
             SaveCopy,
@@ -146,7 +149,7 @@ impl Action {
             QuickTag(_) | Rate(_) | Reject | Label(_) | TagBar | CopyTags | PasteTags
             | PasteTagsReplace | Filter => "Tags",
             Crop | RotateRight | RotateLeft | Flip => "Photo",
-            ZoomIn | ZoomOut | Fit | ActualSize | Fullscreen | Help => "View",
+            ZoomIn | ZoomOut | Fit | ActualSize | Fullscreen | Slideshow | Help => "View",
             Save | SaveCopy | Revert | Quit => "Save",
         }
     }
@@ -196,6 +199,7 @@ impl Action {
             Fit => "Fit to window",
             ActualSize => "Actual size",
             Fullscreen => "Fullscreen",
+            Slideshow => "Slideshow",
             Help => "Help",
             Save => "Save over the original",
             SaveCopy => "Save a copy",
@@ -246,6 +250,7 @@ impl Action {
             Fit => "fit",
             ActualSize => "actual_size",
             Fullscreen => "fullscreen",
+            Slideshow => "slideshow",
             Help => "help",
             Save => "save",
             SaveCopy => "save_copy",
@@ -316,6 +321,7 @@ impl Action {
             Fit => vec![alt(Key::Num0)],
             ActualSize => vec![alt(Key::Z)],
             Fullscreen => vec![ctrl(Key::F), plain(Key::F11)],
+            Slideshow => vec![plain(Key::F5)],
             Help => vec![alt(Key::Questionmark), plain(Key::F1)],
             Save => vec![ctrl(Key::S)],
             SaveCopy => vec![Chord {

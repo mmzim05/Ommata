@@ -89,6 +89,7 @@ impl App {
                             ("General", SettingsTab::General),
                             ("Tags", SettingsTab::Tags),
                             ("Video", SettingsTab::Video),
+                            ("Slideshow", SettingsTab::Slideshow),
                             ("Keybinds", SettingsTab::Keybinds),
                         ] {
                             if hand(ui.selectable_label(tab == option, label)).clicked() {

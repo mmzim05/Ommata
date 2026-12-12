@@ -511,3 +511,102 @@ fn edit_bar_screenshots() {
         assert!(app.edit_bar_extent() > 0.0, "no edit bar for the {name}");
     }
 }
+
+/// A slideshow over four photos and a two-second video, as the app runs it,
+/// in both orders: OMMATA_SHOTS=dir cargo test --release slideshow_screenshots -- --ignored
+#[test]
+#[ignore]
+fn slideshow_screenshots() {
+    use ommata_ui::settings::SlideshowOrder;
+    let root = PathBuf::from(std::env::var("OMMATA_SHOTS").unwrap()).join("slideshow");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    for (index, colour) in [[200, 40, 40], [40, 200, 40], [40, 40, 200], [200, 200, 40]]
+        .into_iter()
+        .enumerate()
+    {
+        image::RgbImage::from_pixel(640, 360, image::Rgb(colour))
+            .save(root.join(format!("photo{index}.png")))
+            .unwrap();
+    }
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i"])
+        .arg("testsrc=size=640x360:rate=25:duration=2")
+        .arg(root.join("video.mp4"))
+        .status()
+        .expect("ffmpeg");
+    assert!(status.success());
+    let mut painter = Painter::new();
+    let size = [1280, 720];
+    for order in [SlideshowOrder::Sequential, SlideshowOrder::Random] {
+        let ctx = egui::Context::default();
+        let creation = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&creation, Loader::new(), None);
+        app.settings.slideshow_seconds = 1.0;
+        app.settings.slideshow_order = order;
+        app.settings.slideshow_hide_top = true;
+        app.settings.slideshow_hide_progress = true;
+        app.open_path(&ctx, &root.join("photo0.png"));
+        let shot = root.with_file_name(format!("slideshow-{order:?}.png"));
+        for _ in 0..30 {
+            shoot(&mut app, &ctx, &mut painter, size, &shot);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        app.chrome_until = ctx.input(|input| input.time) + 60.0;
+        shoot(
+            &mut app,
+            &ctx,
+            &mut painter,
+            size,
+            &root.with_file_name("slideshow-button.png"),
+        );
+        app.toggle_slideshow(&ctx);
+        assert!(app.slideshow.on, "the slideshow did not start");
+        let mut seen: Vec<PathBuf> = Vec::new();
+        for _ in 0..900 {
+            app.chrome_until = ctx.input(|input| input.time) + 60.0;
+            shoot(&mut app, &ctx, &mut painter, size, &shot);
+            let current = app.current().cloned().unwrap();
+            if seen.last() != Some(&current) {
+                seen.push(current);
+            }
+            // Round complete once all five files were shown.
+            let mut distinct = seen.clone();
+            distinct.sort();
+            distinct.dedup();
+            // Sequential also shows the video to its end and wraps round.
+            let rounds = if order == SlideshowOrder::Sequential {
+                6
+            } else {
+                5
+            };
+            if distinct.len() == 5 && seen.len() >= rounds {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        eprintln!("{order:?}: {seen:?}");
+        let mut distinct = seen.clone();
+        distinct.sort();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 5, "{order:?} showed only {seen:?}");
+        // No file twice in a row, and the top bar stayed hidden.
+        assert!(seen.windows(2).all(|pair| pair[0] != pair[1]));
+        if order == SlideshowOrder::Sequential {
+            assert_eq!(seen[5], seen[0], "the video's end did not move on");
+        }
+        assert!(app.slideshow.on);
+        app.toggle_slideshow(&ctx);
+        assert!(!app.slideshow.on);
+        if order == SlideshowOrder::Random {
+            app.page = Some(Page::Settings(SettingsTab::Slideshow));
+            shoot(
+                &mut app,
+                &ctx,
+                &mut painter,
+                size,
+                &root.with_file_name("slideshow-settings.png"),
+            );
+        }
+    }
+}

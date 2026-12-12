@@ -87,6 +87,15 @@ burned into the picture when you save, after any crop, turn or flip, and never t
 original until then. They are not kept if you close Ommata first, and camera RAW files
 can't be annotated.
 
+### Slideshow
+
+Press `F5` (or the play button in the top bar) to run a slideshow over the folder's photos
+and videos, from the open file. Each photo stays up for a set time, and a video plays to
+its end before the next file. The order is sequential (by date modified, round and round) or
+random (every file once before any comes again). `Esc` or `F5` stops it. In Settings, under
+**Slideshow**, set the order, how long a photo stays, and whether to hide the top bar and
+the progress bar while it runs.
+
 ### Tags, ratings and colour labels
 
 Sort a shoot as you step through it: one key adds a tag, rates a clip or rejects it, and
@@ -172,7 +181,7 @@ tag in the tag bar.
 | `Home` `End`  | First / last       | `Alt+0` / `Alt+Z`       | Fit to window / actual size |
 | `Del`         | Move to trash      | `Ctrl+F`, `F11`         | Fullscreen                  |
 | `Ctrl+O`      | Open a file        | `F1`, `Alt+?`           | Help                        |
-| `F2`          | Rename             |                         |                             |
+| `F2`          | Rename             | `F5`                    | Slideshow, start / stop     |
 
 | Video            |                           | Photo                 |                            |
 | ---------------- | ------------------------- | --------------------- | -------------------------- |

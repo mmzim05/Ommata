@@ -25,7 +25,7 @@ use ommata_ui::crop_ui::{self, CropChoice, EditAction, EditTips};
 use ommata_ui::fonts;
 use ommata_ui::keys::{self, Action, Chord, Keymap};
 use ommata_ui::markup::{self, Markup};
-use ommata_ui::settings::Settings;
+use ommata_ui::settings::{Settings, SlideshowOrder};
 use ommata_ui::tags::{self, Filter};
 use ommata_ui::theme::{Theme, lerp};
 use ommata_ui::widgets::{
@@ -50,12 +50,14 @@ mod input;
 mod keys_ui;
 mod listing;
 mod settings_ui;
+mod slideshow;
 mod timeline;
 
 use self::chrome::*;
 use self::folder::Folder;
 use self::keys_ui::*;
 use self::settings_ui::*;
+use self::slideshow::Slideshow;
 use self::timeline::*;
 /// Idle time after which the bars fade out and the cursor hides.
 const CHROME_SECS: f64 = 3.0;
@@ -188,6 +190,7 @@ enum SettingsTab {
     General,
     Tags,
     Video,
+    Slideshow,
     Keybinds,
 }
 
@@ -280,6 +283,7 @@ pub struct App {
     /// The annotations drawn on each photo, not yet saved.
     layers: HashMap<PathBuf, Layer>,
     markup: Markup,
+    slideshow: Slideshow,
     trims: HashMap<PathBuf, Trim>,
     trim_mode: bool,
     snap_sender: Sender<(PathBuf, f64)>,
@@ -445,6 +449,7 @@ impl App {
             edits: HashMap::new(),
             layers: HashMap::new(),
             markup: Markup::default(),
+            slideshow: Slideshow::default(),
             trims: HashMap::new(),
             trim_mode: false,
             snap_sender,
@@ -713,6 +718,7 @@ impl eframe::App for App {
             self.apply_subtitle_choice();
         }
         self.media_keys(&ctx);
+        self.drive_slideshow(&ctx);
         if let Some(due) = self.loads_due {
             let now = Instant::now();
             if now >= due {
@@ -762,8 +768,17 @@ impl eframe::App for App {
         self.nav_arrows(ui, rect);
 
         self.bottom_bar_top = None;
+        // A slideshow can keep the bars away altogether.
+        let (hide_top, hide_progress) = (
+            self.slideshow.on && self.settings.slideshow_hide_top,
+            self.slideshow.on && self.settings.slideshow_hide_progress,
+        );
         if opacity > 0.0 {
-            let top = self.top_bar(&ctx, opacity);
+            let top = if hide_top {
+                None
+            } else {
+                self.top_bar(&ctx, opacity)
+            };
             self.top_bar_bottom = top;
             if let Some(bottom) = top {
                 self.edit_bar(&ctx, bottom, opacity);
@@ -772,7 +787,9 @@ impl eframe::App for App {
                     self.tag_bar(&ctx, below, opacity);
                 }
             }
-            self.bottom_bar(&ctx, opacity);
+            if !hide_progress {
+                self.bottom_bar(&ctx, opacity);
+            }
         }
         self.update_card(&ctx);
         self.toast(&ctx);

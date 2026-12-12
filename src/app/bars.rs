@@ -374,6 +374,12 @@ impl App {
         if kind.is_some() && icon_toggle(ui, Icon::Edit, self.edit_bar, "Edit").clicked() {
             self.edit_bar = !self.edit_bar;
         }
+        if self.folder.files.len() > 1 {
+            let tip = self.tip("Slideshow", Action::Slideshow);
+            if icon_toggle(ui, Icon::Slideshow, self.slideshow.on, &tip).clicked() {
+                self.toggle_slideshow(ctx);
+            }
+        }
         if icon_toggle(ui, Icon::Tag, self.tag_bar, "Tags and rating (Ctrl+K)").clicked() {
             self.toggle_tag_bar();
         }
