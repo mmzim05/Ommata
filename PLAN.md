@@ -115,27 +115,30 @@ Decided without asking, so open to change: the date is the file's modified
 time, not the EXIF capture date; the slideshow waits while a dialog, the crop
 or the annotation tools are in use.
 
-### Signed releases (planned, not started; #15)
+### Signed releases (done in 0.6.1; #15)
 
 Every release file is signed, so a corrupted or tampered download is
 detected instead of installed.
 
-- Each release publishes the AppImage, its `.zsync` file and a checksum
-  file (`SHA256SUMS`), plus a detached signature of the checksum file made
-  with a release key.
-- The public key is kept in the repo and shown in the README, with the
-  commands to check a download by hand.
+- Each release publishes the AppImage, its `.zsync` file and `SHA256SUMS`,
+  plus `SHA256SUMS.minisig`, a minisign signature of the checksum file made
+  with the release key. `scripts/sign-release.sh` makes both after
+  `scripts/build-appimage.sh`.
+- The public key is `release-key.pub` in the repo and in the README, with
+  the commands to check a download by hand.
 - The in-app updater checks the signature and the checksum of the
   downloaded AppImage before it replaces the running one, and refuses to
-  install on a mismatch (today it only checks that the new file starts and
-  reports the expected version).
-- The AppImage itself can also embed a signature for AppImage tools that
-  verify it.
+  install on a mismatch, a missing signature or a missing entry. Versions
+  before 0.6.1 do not check, so the first release that is checked is the one
+  after 0.6.1.
 
-Still to decide: the signing tool (minisign, GPG or Sigstore), where the
-private key lives (a CI secret on the tag build or the maintainer's
-machine), how a key is rotated, and whether the `PKGBUILD` checks the same
-signature.
+Decided without asking, so open to change: minisign (Ed25519, one small
+verifier crate, no GPG keyring); the private key lives on the maintainer's
+machine (`~/.local/share/ommata-release/release.key`, no passphrase), not in
+CI, because releases are built and uploaded by hand; rotating the key means a
+new `release-key.pub` and `RELEASE_KEY` in a release that is signed with the
+old key. Not done: a signature embedded in the AppImage itself, and a check in
+the AUR `PKGBUILD` (it is not in this repo).
 
 ### Embeddable video player (planned, not started; #17)
 

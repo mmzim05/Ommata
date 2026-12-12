@@ -23,6 +23,9 @@ the new version.
 
 ### Changed
 
+- Releases carry `SHA256SUMS` and a minisign signature of it. The updater checks both
+  before it replaces the AppImage, and refuses a damaged, changed or unsigned download.
+  `README.md` shows how to check a download by hand.
 - The pencil (Edit) button is in the top bar for every file. It opens a bar with the tools
   of that kind: rotate, flip, crop and annotate for a photo, rotate and trim for a video,
   trim for audio. Video and audio no longer show rotate and trim in the top bar.

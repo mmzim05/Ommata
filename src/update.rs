@@ -5,8 +5,10 @@
 //! The newest version comes from where `releases/latest` redirects to, each
 //! time ommata starts; the last answer is kept, so a known update shows at
 //! once, even offline. An AppImage can replace itself: the new AppImage is
-//! downloaded next to the running one, must start and report the expected
-//! version, and only then takes its place.
+//! downloaded next to the running one, must match the checksum in the
+//! release's `SHA256SUMS`, which must carry a valid signature of the release
+//! key (`release-key.pub`), must start and report the expected version, and
+//! only then takes its place.
 
 use eframe::egui;
 use std::path::{Path, PathBuf};
@@ -15,6 +17,10 @@ use std::sync::{Arc, Mutex};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const REPO: &str = "https://github.com/mmzim05/Ommata";
+
+/// The public half of the release key, the second line of `release-key.pub`.
+/// A release is trusted only if its `SHA256SUMS` is signed by this key.
+const RELEASE_KEY: &str = "RWRgTq/wOANtcKj3IwCXtAIbHnMIpuVv4u+E7LZRrIo/7n6pOvVPtYjN";
 
 /// Where the update stands.
 #[derive(Clone, PartialEq, Debug)]
@@ -288,10 +294,76 @@ fn is_newer(version: &str, than: &str) -> bool {
         .is_some_and(|(version, than)| version > than)
 }
 
-/// Download `version` next to `appimage`, check it starts, then rename it
-/// over `appimage`. The running instance keeps its open copy until it quits.
+/// The text at `url`, fetched with curl.
+fn fetch(url: &str) -> Result<String, String> {
+    let output = Command::new("curl")
+        .args(["-fsSL", "--max-time", "60", url])
+        .output()
+        .map_err(|error| format!("couldn't run curl: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("couldn't fetch {url} ({})", output.status));
+    }
+    String::from_utf8(output.stdout).map_err(|_| format!("{url} is not text"))
+}
+
+/// The SHA-256 of the file at `path`, as lowercase hex.
+fn sha256_of(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut hasher = Sha256::new();
+    let mut block = vec![0; 1 << 20];
+    loop {
+        let read = file.read(&mut block).map_err(|error| error.to_string())?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&block[..read]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// Check `file` (named `name` in the release) against `sums`, a `SHA256SUMS`
+/// text whose minisign signature `signature` was made with `key`. An
+/// unsigned, wrongly signed, tampered or missing entry all refuse.
+fn verify_download(
+    key: &str,
+    sums: &str,
+    signature: &str,
+    name: &str,
+    file: &Path,
+) -> Result<(), String> {
+    let key = minisign_verify::PublicKey::from_base64(key)
+        .map_err(|error| format!("the release key is unusable: {error}"))?;
+    let signature = minisign_verify::Signature::decode(signature)
+        .map_err(|error| format!("the signature is unreadable: {error}"))?;
+    key.verify(sums.as_bytes(), &signature, false)
+        .map_err(|_| "the checksums are not signed by the release key".to_string())?;
+    let expected = sums
+        .lines()
+        .filter_map(|line| line.split_once(char::is_whitespace))
+        .find(|(_, listed)| listed.trim_start_matches(['*', ' ']) == name)
+        .map(|(hash, _)| hash.to_ascii_lowercase())
+        .ok_or_else(|| format!("{name} is not in the signed checksums"))?;
+    if sha256_of(file)? != expected {
+        return Err(format!(
+            "the download does not match its signed checksum: {name} is damaged or was changed"
+        ));
+    }
+    Ok(())
+}
+
+/// Download `version` next to `appimage`, check its signature and checksum
+/// and that it starts, then rename it over `appimage`. The running instance
+/// keeps its open copy until it quits.
 fn replace_appimage(appimage: &Path, version: &str) -> Result<(), String> {
-    let url = format!("{REPO}/releases/download/v{version}/ommata-{version}-x86_64.AppImage");
+    let base = format!("{REPO}/releases/download/v{version}");
+    let name = format!("ommata-{version}-x86_64.AppImage");
+    let url = format!("{base}/{name}");
     let mut download = appimage.as_os_str().to_owned();
     download.push(".new");
     let download = PathBuf::from(download);
@@ -305,6 +377,9 @@ fn replace_appimage(appimage: &Path, version: &str) -> Result<(), String> {
         if !status.success() {
             return Err(format!("download failed (curl exit code {status})"));
         }
+        let sums = fetch(&format!("{base}/SHA256SUMS"))?;
+        let signature = fetch(&format!("{base}/SHA256SUMS.minisig"))?;
+        verify_download(RELEASE_KEY, &sums, &signature, &name, &download)?;
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&download, std::fs::Permissions::from_mode(0o755))
             .map_err(|error| error.to_string())?;
@@ -340,6 +415,92 @@ mod tests {
         assert!(!is_newer("0.0.9", "0.1.0"));
         assert!(!is_newer("0.2", "0.1.0"));
         assert!(!is_newer("0.2.0-rc1", "0.1.0"));
+    }
+
+    // A throwaway key made for these tests, and a SHA256SUMS it signed.
+    const TEST_KEY: &str = "RWTWhrnHAsSlFrJ90wZhG7uZ6EbwerM04XGqbVhD1BtMUxn+nCp+10bM";
+    const TEST_NAME: &str = "ommata-9.9.9-x86_64.AppImage";
+    const TEST_SUMS: &str = "8b408ed68dfd56d503752ff2ee2ecb3c0ffa55a26f6fa107bd4444c3943ee6e1  ommata-9.9.9-x86_64.AppImage\n";
+    const TEST_SIGNATURE: &str = "untrusted comment: test\n\
+RUTWhrnHAsSlFo4e7S2PYxXM/OGI7NtYwDdqx1CL//GC8Cv6oLnGW4CK7+q30ybyFMIwOxt6ctEfd3l4Q60ewffzTzBhW3w5xAQ=\n\
+trusted comment: timestamp:1797048266\tfile:SHA256SUMS\thashed\n\
+fvz8OMYaJpLoxpbDpewh+GXchKRLY32Cozl7uO3Mlqg5yguWhTayDC1V+eUx2Pq3CENW4eHR9ZPJW9QZ5zVTAA==\n";
+
+    fn download(content: &str) -> (std::path::PathBuf, impl Drop) {
+        struct Remove(std::path::PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "ommata-verify-{}-{count}.AppImage",
+            std::process::id()
+        ));
+        std::fs::write(&path, content).unwrap();
+        (path.clone(), Remove(path))
+    }
+
+    #[test]
+    fn a_signed_matching_download_passes() {
+        let (file, _guard) = download("appimage");
+        let checked = verify_download(TEST_KEY, TEST_SUMS, TEST_SIGNATURE, TEST_NAME, &file);
+        assert_eq!(checked, Ok(()));
+    }
+
+    #[test]
+    fn a_damaged_download_is_refused() {
+        let (file, _guard) = download("appimagX");
+        let error =
+            verify_download(TEST_KEY, TEST_SUMS, TEST_SIGNATURE, TEST_NAME, &file).unwrap_err();
+        assert!(error.contains("does not match"), "{error}");
+    }
+
+    #[test]
+    fn changed_checksums_are_refused() {
+        // The attacker swaps both the file and its line in SHA256SUMS.
+        let (file, _guard) = download("evil");
+        let sums = format!("{}  {TEST_NAME}\n", "0".repeat(64));
+        let error = verify_download(TEST_KEY, &sums, TEST_SIGNATURE, TEST_NAME, &file).unwrap_err();
+        assert!(error.contains("not signed"), "{error}");
+    }
+
+    #[test]
+    fn a_signature_of_another_key_is_refused() {
+        let (file, _guard) = download("appimage");
+        // The release key did not sign these checksums.
+        let error =
+            verify_download(RELEASE_KEY, TEST_SUMS, TEST_SIGNATURE, TEST_NAME, &file).unwrap_err();
+        assert!(error.contains("not signed"), "{error}");
+    }
+
+    #[test]
+    fn a_file_missing_from_the_checksums_is_refused() {
+        let (file, _guard) = download("appimage");
+        let error = verify_download(
+            TEST_KEY,
+            TEST_SUMS,
+            TEST_SIGNATURE,
+            "ommata-1.0.0-x86_64.AppImage",
+            &file,
+        )
+        .unwrap_err();
+        assert!(error.contains("not in the signed checksums"), "{error}");
+    }
+
+    #[test]
+    fn a_missing_signature_is_refused() {
+        let (file, _guard) = download("appimage");
+        let error = verify_download(TEST_KEY, TEST_SUMS, "", TEST_NAME, &file).unwrap_err();
+        assert!(error.contains("unreadable"), "{error}");
+    }
+
+    #[test]
+    fn the_embedded_release_key_matches_the_file_in_the_repo() {
+        let file = include_str!("../release-key.pub");
+        assert_eq!(file.lines().nth(1), Some(RELEASE_KEY));
     }
 
     #[test]

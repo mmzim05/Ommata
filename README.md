@@ -138,6 +138,18 @@ card in the corner says so, and an **Update** button in it and in the top bar do
 the new version;
 **Restart to update** opens it on the same file. Gear Lever can update it too.
 
+**Check a download:** each release also has `SHA256SUMS` and `SHA256SUMS.minisig`, a
+[minisign](https://jedisct1.github.io/minisign/) signature of the checksums made with the
+release key in [`release-key.pub`](release-key.pub):
+
+```sh
+minisign -Vm SHA256SUMS -P RWRgTq/wOANtcKj3IwCXtAIbHnMIpuVv4u+E7LZRrIo/7n6pOvVPtYjN
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+The updater does the same before it replaces the running AppImage, and refuses a download
+whose checksum is missing, wrong or not signed by this key.
+
 ### From source
 
 See [Build from source](#build-from-source). Installing this way also gives you RAW
@@ -261,7 +273,9 @@ sudo ./scripts/install.sh   # installs to /usr/local, with file-manager thumbnai
 ```
 
 `cargo release patch --execute` tags a new version (see [CHANGELOG.md](CHANGELOG.md)),
-and `./scripts/build-appimage.sh` builds its AppImage and `.zsync` for the GitHub release.
+`./scripts/build-appimage.sh` builds its AppImage and `.zsync` for the GitHub release, and
+`./scripts/sign-release.sh` writes and signs its `SHA256SUMS` (the secret key stays on the
+maintainer's machine, by default in `~/.local/share/ommata-release/`).
 
 ## How the code is split
 
