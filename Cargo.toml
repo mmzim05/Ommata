@@ -51,6 +51,8 @@ image.workspace = true
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 trash = "5"
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+minisign-verify = "0.3"
+sha2 = "0.11"
 
 [features]
 # Link the minimal FFmpeg from scripts/build-ffmpeg.sh statically (single binary).
