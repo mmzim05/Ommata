@@ -107,13 +107,19 @@ impl Painter {
     }
 }
 
-fn shoot(app: &mut App, ctx: &egui::Context, painter: &mut Painter, size: [u32; 2], path: &Path) {
+fn shoot(
+    app: &mut impl eframe::App,
+    ctx: &egui::Context,
+    painter: &mut Painter,
+    size: [u32; 2],
+    path: &Path,
+) {
     shoot_with(app, ctx, painter, size, path, Vec::new());
 }
 
 /// `shoot`, with `events` (a click, say) given on the first frame.
 fn shoot_with(
-    app: &mut App,
+    app: &mut impl eframe::App,
     ctx: &egui::Context,
     painter: &mut Painter,
     size: [u32; 2],
@@ -609,4 +615,102 @@ fn slideshow_screenshots() {
             );
         }
     }
+}
+
+/// The embeddable player in a host app, in two styles and with some controls
+/// off: OMMATA_SHOTS=dir cargo test --release embed_screenshots -- --ignored
+#[test]
+#[ignore]
+fn embed_screenshots() {
+    use ommata_embed::{Controls, EmbeddedPlayer, PlayerStyle};
+    struct Host {
+        player: EmbeddedPlayer,
+        style: PlayerStyle,
+    }
+    impl eframe::App for Host {
+        fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+            self.player.ui(ui, &self.style);
+        }
+    }
+    let dir = PathBuf::from(std::env::var("OMMATA_SHOTS").unwrap());
+    let clip = dir.join("embed.mp4");
+    let status = std::process::Command::new("ffmpeg")
+        .args(["-y", "-v", "error", "-f", "lavfi", "-i"])
+        .arg("testsrc2=size=640x360:rate=25:duration=30")
+        .args(["-f", "lavfi", "-i", "sine=frequency=330:duration=30"])
+        .args(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-shortest"])
+        .arg(&clip)
+        .status()
+        .expect("ffmpeg");
+    assert!(status.success());
+    let mut painter = Painter::new();
+    let ctx = egui::Context::default();
+    let mut host = Host {
+        player: EmbeddedPlayer::new(None),
+        style: PlayerStyle::default(),
+    };
+    host.player.open(&ctx, &clip);
+    let size = [900, 560];
+    let styles = [
+        ("dark", PlayerStyle::default()),
+        (
+            "themed",
+            PlayerStyle {
+                background: egui::Color32::from_rgb(250, 244, 230),
+                bar: egui::Color32::from_rgb(120, 40, 60),
+                text: egui::Color32::WHITE,
+                track: egui::Color32::from_rgb(170, 90, 110),
+                accent: egui::Color32::from_rgb(255, 200, 70),
+                rounding: 24,
+                bar_height: 52.0,
+                ..PlayerStyle::default()
+            },
+        ),
+        (
+            "seek-only",
+            PlayerStyle {
+                controls: Controls {
+                    play_pause: false,
+                    volume: false,
+                    time: false,
+                    seek: true,
+                },
+                ..PlayerStyle::default()
+            },
+        ),
+    ];
+    let mut drew = false;
+    for (name, style) in styles {
+        host.style = style;
+        let shot = dir.join(format!("embed-{name}.png"));
+        for _ in 0..40 {
+            shoot(&mut host, &ctx, &mut painter, size, &shot);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        let player = host.player.player().expect("an open player");
+        drew |= player.has_frame();
+        assert!(player.position > 0.0, "{name}: the video did not play");
+    }
+    assert!(drew, "no frame was drawn");
+    // A click on the picture pauses.
+    let player = host.player.player().unwrap();
+    assert!(!player.paused);
+    let click = |pressed| egui::Event::PointerButton {
+        pos: pos2(450.0, 200.0),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    host.style = PlayerStyle::default();
+    let events = vec![
+        egui::Event::PointerMoved(pos2(450.0, 200.0)),
+        click(true),
+        click(false),
+    ];
+    let shot = dir.join("embed-paused.png");
+    shoot_with(&mut host, &ctx, &mut painter, size, &shot, events);
+    assert!(
+        host.player.player().unwrap().paused,
+        "a click did not pause"
+    );
 }

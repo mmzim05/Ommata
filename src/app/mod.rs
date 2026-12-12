@@ -20,7 +20,7 @@ use ommata_player::subtitle;
 use ommata_player::video::{self, Player};
 use ommata_player::waveform::Waveform;
 use ommata_render::gpu::Gpu;
-use ommata_render::screen::{self, VideoView};
+use ommata_render::screen::{self, VideoView, turned_image};
 use ommata_ui::crop_ui::{self, CropChoice, EditAction, EditTips};
 use ommata_ui::fonts;
 use ommata_ui::keys::{self, Action, Chord, Keymap};

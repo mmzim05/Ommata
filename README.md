@@ -277,6 +277,24 @@ sudo ./scripts/install.sh   # installs to /usr/local, with file-manager thumbnai
 `./scripts/sign-release.sh` writes and signs its `SHA256SUMS` (the secret key stays on the
 maintainer's machine, by default in `~/.local/share/ommata-release/`).
 
+## Embed the player in your app
+
+`ommata-embed` is the player as an [egui](https://egui.rs) widget. Add it as a path or git
+dependency (it is GPL-3.0-or-later, like Ommata), then:
+
+```rust
+let mut player = ommata_embed::EmbeddedPlayer::new(creation.wgpu_render_state.as_ref());
+player.open(&ctx, "clip.mp4");
+// every frame, in your UI:
+let events = player.ui(ui, &ommata_embed::PlayerStyle::from_visuals(ui.visuals()));
+```
+
+`PlayerStyle` sets the colours, the time's font, the rounding and the bar's height, and
+`Controls` picks which of play and pause, seek bar, time and volume show. `PlayerEvents`
+reports a play toggle, a seek and the end. For video that stays on the GPU, make the
+host's wgpu device with `ommata_embed::device_descriptor` and `pick_adapter`; otherwise it
+decodes on the CPU. A C interface and other toolkits (Qt, GTK) are not provided.
+
 ## How the code is split
 
 Ommata is a Cargo workspace. Each part works without the ones above it, so the player,
@@ -287,7 +305,8 @@ the picture code or the widgets can be reused in another app.
 | `ommata-core` | Pictures, HEIC, sidecars, library, trim, crop rules, FFmpeg helpers | FFmpeg |
 | `ommata-player` | Video, audio, subtitles, waveform and hover thumbnails; hands frames to a `Screen` | `ommata-core` |
 | `ommata-render` | Vulkan (wgpu) drawing of VA-API video, and the egui textures | `ommata-player` |
-| `ommata-ui` | Theme, fonts, key bindings, settings, tag bar, icons, crop controls | egui |
+| `ommata-ui` | Theme, fonts, key bindings, settings, tag bar, icons, crop and annotation tools | egui |
+| `ommata-embed` | The player as an egui widget with a themeable control bar, for other apps | `ommata-render` |
 | `ommata` | The window: `App` wires the crates together | all of them |
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for what each crate owns and the decisions behind the layout.

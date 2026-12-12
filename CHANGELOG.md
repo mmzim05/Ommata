@@ -11,6 +11,9 @@ the new version.
 
 ### Added
 
+- `ommata-embed`, the player as an egui widget for other apps: a themeable control bar
+  (colours, font, rounding, which controls show) over the video, on the GPU or the CPU.
+  See the README.
 - Slideshow: `F5` or the play button in the top bar runs a slideshow over the folder's
   photos and videos, sequential by date modified or random without repeats. A photo stays up
   for a time you set, a video plays to its end, and `Esc` stops it. Settings has a Slideshow

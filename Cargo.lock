@@ -3127,6 +3127,7 @@ dependencies = [
  "image",
  "minisign-verify",
  "ommata-core",
+ "ommata-embed",
  "ommata-player",
  "ommata-render",
  "ommata-ui",
@@ -3148,6 +3149,17 @@ dependencies = [
  "quick-xml",
  "rawler",
  "tiny-skia",
+]
+
+[[package]]
+name = "ommata-embed"
+version = "0.0.0"
+dependencies = [
+ "egui",
+ "egui-wgpu",
+ "ommata-core",
+ "ommata-player",
+ "ommata-render",
 ]
 
 [[package]]

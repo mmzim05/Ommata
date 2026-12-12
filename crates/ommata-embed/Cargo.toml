@@ -1,0 +1,23 @@
+[package]
+name = "ommata-embed"
+version = "0.0.0"
+edition = "2024"
+description = "Ommata's video player as an egui widget other apps can embed, with themeable controls"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Released with the app, not on its own.
+[package.metadata.release]
+release = false
+
+[dependencies]
+ommata-core.workspace = true
+ommata-player.workspace = true
+ommata-render.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+
+[features]
+# Link FFmpeg statically, as the app does (see the root Cargo.toml).
+default = ["static"]
+static = ["ommata-core/static", "ommata-player/static", "ommata-render/static"]

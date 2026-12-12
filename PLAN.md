@@ -140,20 +140,25 @@ new `release-key.pub` and `RELEASE_KEY` in a release that is signed with the
 old key. Not done: a signature embedded in the AppImage itself, and a check in
 the AUR `PKGBUILD` (it is not in this repo).
 
-### Embeddable video player (planned, not started; #17)
+### Embeddable video player (first version in 0.6.1; #17)
 
 The video player can be built into other apps, so a new app that needs video
 does not make its own player. Its controls can be themed to match the app
 that hosts it.
 
-- The player is its own library, apart from the Ommata window.
-- The host app sets the player's colours, fonts and which controls show.
+- The player is its own library, apart from the Ommata window: `ommata-player`
+  decodes, `ommata-render` draws, and the new `ommata-embed` crate is the egui
+  widget (`EmbeddedPlayer`, `PlayerStyle`, `Controls`, `PlayerEvents`).
+- The host app sets the player's colours, font, rounding, bar height and which
+  controls show, or takes them from its own egui style.
 
-Still to decide: the language and interface a host calls it through (Rust
-crate, C interface), which toolkits a host may use (egui, Qt, GTK), how the
-host hands over a window or a texture to draw into, how much of the player
-(seek bar, subtitles, trim) is in the library, and licensing, since Ommata is
-GPL-3.0-or-later.
+Decided without asking, so open to change: a Rust crate for egui hosts first;
+the control bar has play and pause, seek, time and volume, and subtitles,
+trim and the waveform are left to the host through `EmbeddedPlayer::player()`;
+the host passes its wgpu render state (or none, for CPU decoding); the licence
+stays GPL-3.0-or-later, so a host links it under that licence. Not done: a C
+interface (for Qt or GTK hosts), a texture or window handed to a non-egui
+host, and moving Ommata's own bottom bar onto the widget.
 
 ## Open questions
 
