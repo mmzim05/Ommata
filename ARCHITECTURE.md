@@ -8,6 +8,8 @@ Cargo enforces the direction: a lower crate can't name a higher one.
 ommata (binary)
   ├── ommata-render ── ommata-player ── ommata-core
   └── ommata-ui ─────────────────────── ommata-core
+
+ommata-embed ── ommata-render ── ommata-player ── ommata-core   (for other apps)
 ```
 
 ## ommata-core
@@ -50,6 +52,16 @@ Draws what the player produces. It implements `Screen` for egui.
 - `screen`: the egui glue (`VideoView`) that turns frames and pictures into textures.
 
 May depend on: `ommata-player`, wgpu, egui.
+
+## ommata-embed
+
+The player as an egui widget other apps embed (#17): `EmbeddedPlayer` opens a file and
+draws the picture and a control bar into a `Ui`. `PlayerStyle` sets the colours, font,
+rounding, bar height and which `Controls` show, or follows the host's `egui::Visuals`.
+With a wgpu render state made with `device_descriptor` it decodes on the GPU, else on
+the CPU. The Ommata app does not use it yet; it is the player's UI for hosts.
+
+May depend on: `ommata-render`, `ommata-player`, `ommata-core`, egui.
 
 ## ommata-ui
 
