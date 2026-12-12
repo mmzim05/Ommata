@@ -280,6 +280,7 @@ impl App {
         self.zoom = None;
         self.pan = Vec2::ZERO;
         self.crop = None;
+        self.markup.cancel();
         self.drag = None;
         let path = self.folder.files[self.folder.index].clone();
         self.trim_mode = self.trims.contains_key(&path);

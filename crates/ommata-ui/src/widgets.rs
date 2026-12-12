@@ -51,6 +51,19 @@ pub enum Icon {
     Check,
     /// A screen with two lines of text: subtitles.
     Subtitles,
+    /// A scribbled line ending in an arrowhead: the annotation tools.
+    Markup,
+    /// A pencil: the freehand tool.
+    Pencil,
+    Highlighter,
+    /// A diagonal line with an arrowhead.
+    LineTool,
+    /// A square and a circle.
+    ShapeTool,
+    /// An eraser block: removes whole marks.
+    Eraser,
+    /// A dashed circle, the brush that rubs out part of a mark.
+    Rub,
 }
 
 /// Icons are drawn as vector paths: no icon font to ship, crisp at any scale.
@@ -160,7 +173,7 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Colo
                 stroke,
             ));
         }
-        Icon::Edit => {
+        Icon::Edit | Icon::Pencil => {
             // A pencil on the diagonal, with the line where its tip begins.
             let outline = vec![
                 at(-7.0, 7.0),
@@ -171,6 +184,81 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Colo
             ];
             painter.add(Shape::closed_line(outline, stroke));
             painter.line_segment([at(-3.3, 6.4), at(-6.4, 3.3)], stroke);
+        }
+        Icon::Markup => {
+            let curve: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let x = -7.0 + 12.0 * i as f32 / 16.0;
+                    at(x, 2.0 + 3.5 * (i as f32 * 0.8).sin())
+                })
+                .collect();
+            let end = curve[curve.len() - 1];
+            painter.add(Shape::line(curve, stroke));
+            painter.add(Shape::convex_polygon(
+                vec![
+                    end + vec2(2.0, -4.0),
+                    end + vec2(5.5, 0.5),
+                    end + vec2(1.0, 3.5),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+            painter.circle_filled(at(-5.0, -5.0), 1.6, color);
+        }
+        Icon::Highlighter => {
+            // A slanted marker over the line it drew.
+            painter.add(Shape::closed_line(
+                vec![at(-1.0, -7.5), at(5.5, -1.0), at(1.0, 3.5), at(-5.5, -3.0)],
+                stroke,
+            ));
+            painter.add(Shape::line(
+                vec![at(-5.5, -3.0), at(-5.5, 1.0), at(-1.0, 3.5)],
+                stroke,
+            ));
+            painter.rect_filled(
+                Rect::from_min_size(at(-7.5, 5.5), vec2(15.0, 3.0)),
+                CornerRadius::same(1),
+                color.gamma_multiply(0.55),
+            );
+        }
+        Icon::LineTool => {
+            painter.line_segment([at(-7.0, 7.0), at(4.0, -4.0)], stroke);
+            painter.add(Shape::convex_polygon(
+                vec![at(7.5, -7.5), at(1.5, -6.0), at(6.0, -1.5)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Icon::ShapeTool => {
+            painter.rect_stroke(
+                Rect::from_min_size(at(-8.0, -8.0), vec2(10.0, 10.0)),
+                CornerRadius::same(1),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            painter.circle_stroke(at(3.0, 3.0), 5.0, stroke);
+        }
+        Icon::Eraser => {
+            painter.add(Shape::closed_line(
+                vec![at(-7.0, 2.0), at(0.0, -6.0), at(7.0, 1.0), at(0.0, 8.0)],
+                stroke,
+            ));
+            painter.line_segment([at(-3.2, 5.0), at(3.4, -1.8)], stroke);
+            painter.line_segment([at(-1.0, 8.0), at(7.5, 8.0)], Stroke::new(1.2, color));
+        }
+        Icon::Rub => {
+            painter.add(Shape::dashed_line(
+                &(0..=24)
+                    .map(|i| {
+                        let angle = std::f32::consts::TAU * i as f32 / 24.0;
+                        at(angle.cos() * 6.5, angle.sin() * 6.5)
+                    })
+                    .collect::<Vec<_>>(),
+                stroke,
+                2.5,
+                2.0,
+            ));
+            painter.circle_filled(at(0.0, 0.0), 1.4, color);
         }
         Icon::Trash => {
             painter.line_segment([at(-6.5, -4.5), at(6.5, -4.5)], stroke);

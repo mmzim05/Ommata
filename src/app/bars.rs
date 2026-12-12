@@ -112,11 +112,22 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);
                 bar_frame(&palette).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let tips = self.edit_tips();
-                        let cropping = self.crop.is_some();
-                        let action = crop_ui::edit_buttons(ui, &tips.as_ref(), cropping);
-                        self.run_edit(action);
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            let tips = self.edit_tips();
+                            let cropping = self.crop.is_some();
+                            let action = crop_ui::edit_buttons(ui, &tips.as_ref(), cropping);
+                            self.run_edit(action);
+                            if self.can_annotate() {
+                                let tip = "Annotate: draw, write arrows and shapes";
+                                if icon_toggle(ui, Icon::Markup, self.annotating(), tip).clicked() {
+                                    self.toggle_markup();
+                                }
+                            }
+                        });
+                        if self.annotating() {
+                            self.annotation_bar(ui);
+                        }
                     });
                 });
             });
