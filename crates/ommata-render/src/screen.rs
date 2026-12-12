@@ -200,7 +200,7 @@ mod tests {
     }
 
     /// The frame shown after an exact seek is the one FFmpeg decodes for that
-    /// time, with matching colours:
+    /// time, with matching colours (use an HD clip that is BT.709 or untagged):
     /// OMMATA_TEST_VIDEO=clip.mp4 cargo test --release gpu_seek_frame -- --ignored --nocapture
     #[test]
     #[ignore]
@@ -225,7 +225,12 @@ mod tests {
                 &format!("{:.6}", rig.player.frame_pts - 0.001),
             ])
             .args(["-i", &path, "-frames:v", "1", "-vf"])
-            .arg(format!("scale={width}:{height}:flags=bilinear"))
+            // An untagged HD clip is BT.709 to the player, as to every other
+            // one; swscale would assume BT.601 and the frames would differ
+            // by a colour matrix (#44).
+            .arg(format!(
+                "scale={width}:{height}:flags=bilinear:in_color_matrix=bt709"
+            ))
             .args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"])
             .output()
             .unwrap()
