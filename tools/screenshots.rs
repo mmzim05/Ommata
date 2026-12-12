@@ -459,3 +459,55 @@ fn annotation_screenshots() {
     assert!(changed > 2000, "only {changed} pixels carry marks");
     assert_eq!(saved.dimensions(), original.dimensions());
 }
+
+/// The edit bar of a video and of an audio file, made with the ffmpeg
+/// command: OMMATA_SHOTS=dir cargo test --release edit_bar_screenshots -- --ignored
+#[test]
+#[ignore]
+fn edit_bar_screenshots() {
+    let dir = PathBuf::from(std::env::var("OMMATA_SHOTS").unwrap());
+    let make = |file: &str, args: &[&str]| {
+        let path = dir.join(file);
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-y", "-v", "error"])
+            .args(args)
+            .arg(&path)
+            .status()
+            .expect("ffmpeg");
+        assert!(status.success());
+        path
+    };
+    let video = make(
+        "edit-bar.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=640x360:rate=25:duration=3",
+        ],
+    );
+    let audio = make(
+        "edit-bar.mka",
+        &["-f", "lavfi", "-i", "sine=frequency=440:duration=3"],
+    );
+    let photo = dir.join("edit-bar.png");
+    image::RgbImage::from_fn(640, 360, |x, y| image::Rgb([x as u8, y as u8, 90]))
+        .save(&photo)
+        .unwrap();
+    let mut painter = Painter::new();
+    let ctx = egui::Context::default();
+    let creation = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&creation, Loader::new(), None);
+    let size = [1280, 720];
+    for (name, file) in [("photo", &photo), ("video", &video), ("audio", &audio)] {
+        app.open_path(&ctx, file);
+        app.edit_bar = true;
+        let shot = dir.join(format!("edit-bar-{name}.png"));
+        for _ in 0..40 {
+            app.chrome_until = ctx.input(|input| input.time) + 60.0;
+            shoot(&mut app, &ctx, &mut painter, size, &shot);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert!(app.edit_bar_extent() > 0.0, "no edit bar for the {name}");
+    }
+}
