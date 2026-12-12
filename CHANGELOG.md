@@ -11,12 +11,14 @@ the new version.
 
 ## [0.6.3] - 2026-12-12
 
-## [0.6.2] - 2026-12-12
-
 ### Fixed
 
 - Hyprland no longer says Ommata is "not responding" while the Open dialog is up: the dialog
   runs on its own thread instead of blocking the window (#46).
+
+## [0.6.2] - 2026-12-12
+
+Tagged by mistake and never published; the same code as 0.6.3.
 
 ## [0.6.1] - 2026-12-12
 
