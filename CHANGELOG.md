@@ -17,6 +17,12 @@ the new version.
   crops, undo and redo with `Ctrl+Z` and `Ctrl+Shift+Z`, and are burned into the photo on
   save.
 
+### Changed
+
+- The pencil (Edit) button is in the top bar for every file. It opens a bar with the tools
+  of that kind: rotate, flip, crop and annotate for a photo, rotate and trim for a video,
+  trim for audio. Video and audio no longer show rotate and trim in the top bar.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

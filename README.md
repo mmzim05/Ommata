@@ -55,7 +55,7 @@ on an ordinary screen.
 
 ### Trim clips to the exact frame
 
-Press `Alt+T`, drag the handles or press `Alt+I` and `Alt+O`, then save. The video is copied, not
+Press `Alt+T` (or the scissors in the pencil button's bar), drag the handles or press `Alt+I` and `Alt+O`, then save. The video is copied, not
 re-encoded, so it saves in a fraction of a second with no loss in quality. MP4 and MOV
 clips start on exactly the frame you chose, in any codec. In MKV, WebM and other formats,
 H.264, HEVC and AV1 clips do too: only the frames up to the next keyframe are re-encoded.
