@@ -55,7 +55,7 @@ on an ordinary screen.
 
 ### Trim clips to the exact frame
 
-Press `Alt+T`, drag the handles or press `Alt+I` and `Alt+O`, then save. The video is copied, not
+Press `Alt+T` (or the scissors in the pencil button's bar), drag the handles or press `Alt+I` and `Alt+O`, then save. The video is copied, not
 re-encoded, so it saves in a fraction of a second with no loss in quality. MP4 and MOV
 clips start on exactly the frame you chose, in any codec. In MKV, WebM and other formats,
 H.264, HEVC and AV1 clips do too: only the frames up to the next keyframe are re-encoded.
@@ -73,6 +73,28 @@ saving is instant and loses nothing. Phone videos recorded on their side show th
 up.
 
 <img src="docs/screenshots/crop.webp" alt="Cropping a photo to 16:9 and saving a copy" width="800" />
+
+### Annotate
+
+The pen button in a photo's edit tools opens the annotation tools: a pencil, a highlighter,
+lines and arrows (with an arrow, open arrow or dot at either end), shapes (rectangle,
+ellipse, triangle, diamond; outlined, or filled too) and two erasers, one that removes a
+whole mark with a click and one that rubs out part of it. Pick a colour, width and
+opacity; lines and outlines can be solid, dashed or dotted. Hold `Shift` to snap a line to
+15° steps or keep a shape square, and use the middle button to pan while drawing.
+`Ctrl+Z` undoes a step and `Ctrl+Shift+Z` redoes it while the tools are open. Marks are
+burned into the picture when you save, after any crop, turn or flip, and never touch the
+original until then. They are not kept if you close Ommata first, and camera RAW files
+can't be annotated.
+
+### Slideshow
+
+Press `F5` (or the play button in the top bar) to run a slideshow over the folder's photos
+and videos, from the open file. Each photo stays up for a set time, and a video plays to
+its end before the next file. The order is sequential (by date modified, round and round) or
+random (every file once before any comes again). `Esc` or `F5` stops it. In Settings, under
+**Slideshow**, set the order, how long a photo stays, and whether to hide the top bar and
+the progress bar while it runs.
 
 ### Tags, ratings and colour labels
 
@@ -115,6 +137,18 @@ To add it to your app menu, open it with [Gear Lever](https://flathub.org/apps/i
 card in the corner says so, and an **Update** button in it and in the top bar downloads
 the new version;
 **Restart to update** opens it on the same file. Gear Lever can update it too.
+
+**Check a download:** each release also has `SHA256SUMS` and `SHA256SUMS.minisig`, a
+[minisign](https://jedisct1.github.io/minisign/) signature of the checksums made with the
+release key in [`release-key.pub`](release-key.pub):
+
+```sh
+minisign -Vm SHA256SUMS -P RWRgTq/wOANtcKj3IwCXtAIbHnMIpuVv4u+E7LZRrIo/7n6pOvVPtYjN
+sha256sum --check --ignore-missing SHA256SUMS
+```
+
+The updater does the same before it replaces the running AppImage, and refuses a download
+whose checksum is missing, wrong or not signed by this key.
 
 ### From source
 
@@ -159,7 +193,7 @@ tag in the tag bar.
 | `Home` `End`  | First / last       | `Alt+0` / `Alt+Z`       | Fit to window / actual size |
 | `Del`         | Move to trash      | `Ctrl+F`, `F11`         | Fullscreen                  |
 | `Ctrl+O`      | Open a file        | `F1`, `Alt+?`           | Help                        |
-| `F2`          | Rename             |                         |                             |
+| `F2`          | Rename             | `F5`                    | Slideshow, start / stop     |
 
 | Video            |                           | Photo                 |                            |
 | ---------------- | ------------------------- | --------------------- | -------------------------- |
@@ -239,7 +273,27 @@ sudo ./scripts/install.sh   # installs to /usr/local, with file-manager thumbnai
 ```
 
 `cargo release patch --execute` tags a new version (see [CHANGELOG.md](CHANGELOG.md)),
-and `./scripts/build-appimage.sh` builds its AppImage and `.zsync` for the GitHub release.
+`./scripts/build-appimage.sh` builds its AppImage and `.zsync` for the GitHub release, and
+`./scripts/sign-release.sh` writes and signs its `SHA256SUMS` (the secret key stays on the
+maintainer's machine, by default in `~/.local/share/ommata-release/`).
+
+## Embed the player in your app
+
+`ommata-embed` is the player as an [egui](https://egui.rs) widget. Add it as a path or git
+dependency (it is GPL-3.0-or-later, like Ommata), then:
+
+```rust
+let mut player = ommata_embed::EmbeddedPlayer::new(creation.wgpu_render_state.as_ref());
+player.open(&ctx, "clip.mp4");
+// every frame, in your UI:
+let events = player.ui(ui, &ommata_embed::PlayerStyle::from_visuals(ui.visuals()));
+```
+
+`PlayerStyle` sets the colours, the time's font, the rounding and the bar's height, and
+`Controls` picks which of play and pause, seek bar, time and volume show. `PlayerEvents`
+reports a play toggle, a seek and the end. For video that stays on the GPU, make the
+host's wgpu device with `ommata_embed::device_descriptor` and `pick_adapter`; otherwise it
+decodes on the CPU. A C interface and other toolkits (Qt, GTK) are not provided.
 
 ## How the code is split
 
@@ -251,7 +305,8 @@ the picture code or the widgets can be reused in another app.
 | `ommata-core` | Pictures, HEIC, sidecars, library, trim, crop rules, FFmpeg helpers | FFmpeg |
 | `ommata-player` | Video, audio, subtitles, waveform and hover thumbnails; hands frames to a `Screen` | `ommata-core` |
 | `ommata-render` | Vulkan (wgpu) drawing of VA-API video, and the egui textures | `ommata-player` |
-| `ommata-ui` | Theme, fonts, key bindings, settings, tag bar, icons, crop controls | egui |
+| `ommata-ui` | Theme, fonts, key bindings, settings, tag bar, icons, crop and annotation tools | egui |
+| `ommata-embed` | The player as an egui widget with a themeable control bar, for other apps | `ommata-render` |
 | `ommata` | The window: `App` wires the crates together | all of them |
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for what each crate owns and the decisions behind the layout.

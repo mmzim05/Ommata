@@ -8,6 +8,8 @@ Cargo enforces the direction: a lower crate can't name a higher one.
 ommata (binary)
   ├── ommata-render ── ommata-player ── ommata-core
   └── ommata-ui ─────────────────────── ommata-core
+
+ommata-embed ── ommata-render ── ommata-player ── ommata-core   (for other apps)
 ```
 
 ## ommata-core
@@ -20,6 +22,8 @@ Everything that needs neither a window nor a graphics device.
 - `library`: file kinds, folder listing, atomic writes, copy names.
 - `trim`: lossless and frame-exact video trimming.
 - `crop`: the crop rectangle's rules (aspect, dragging), with no drawing.
+- `annotate`: the marks drawn on a photo (strokes, lines, shapes, erasers, undo) and their
+  rasterizer (`tiny-skia`), used for the screen overlay and to burn them in on save.
 - `readahead`: a read-ahead file reader for slow disks and network shares.
 - `ffmpeg`: small FFmpeg helpers the decoders share.
 - `bitmap`, `waker`: neutral types so other crates need no UI toolkit.
@@ -49,10 +53,20 @@ Draws what the player produces. It implements `Screen` for egui.
 
 May depend on: `ommata-player`, wgpu, egui.
 
+## ommata-embed
+
+The player as an egui widget other apps embed (#17): `EmbeddedPlayer` opens a file and
+draws the picture and a control bar into a `Ui`. `PlayerStyle` sets the colours, font,
+rounding, bar height and which `Controls` show, or follows the host's `egui::Visuals`.
+With a wgpu render state made with `device_descriptor` it decodes on the GPU, else on
+the CPU. The Ommata app does not use it yet; it is the player's UI for hosts.
+
+May depend on: `ommata-render`, `ommata-player`, `ommata-core`, egui.
+
 ## ommata-ui
 
 The app's look and shared widgets: theme, fonts, key bindings, settings, the tag
-bar, icons, buttons and the crop controls.
+bar, icons, buttons, the crop controls and the annotation tools.
 
 May depend on: `ommata-core`, egui. Must not depend on the player or the renderer.
 

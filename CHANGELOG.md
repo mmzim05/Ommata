@@ -9,6 +9,30 @@ the new version.
 
 ## [Unreleased]
 
+### Added
+
+- `ommata-embed`, the player as an egui widget for other apps: a themeable control bar
+  (colours, font, rounding, which controls show) over the video, on the GPU or the CPU.
+  See the README.
+- Slideshow: `F5` or the play button in the top bar runs a slideshow over the folder's
+  photos and videos, sequential by date modified or random without repeats. A photo stays up
+  for a time you set, a video plays to its end, and `Esc` stops it. Settings has a Slideshow
+  tab for the order, the time and hiding the top bar and the progress bar.
+- Annotations on photos: pencil, highlighter, line and arrow, shape and two erasers (whole
+  mark, or part of it), with colour, width, opacity, line style (solid, dashed, dotted),
+  arrow, open arrow and dot ends, and shape fill. Marks follow zoom, turns, flips and
+  crops, undo and redo with `Ctrl+Z` and `Ctrl+Shift+Z`, and are burned into the photo on
+  save.
+
+### Changed
+
+- Releases carry `SHA256SUMS` and a minisign signature of it. The updater checks both
+  before it replaces the AppImage, and refuses a damaged, changed or unsigned download.
+  `README.md` shows how to check a download by hand.
+- The pencil (Edit) button is in the top bar for every file. It opens a bar with the tools
+  of that kind: rotate, flip, crop and annotate for a photo, rotate and trim for a video,
+  trim for audio. Video and audio no longer show rotate and trim in the top bar.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

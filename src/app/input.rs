@@ -162,8 +162,14 @@ impl App {
         let plain = modifiers.is_none();
         match key {
             Key::Escape => {
-                if self.crop.is_some() {
+                if self.slideshow.on {
+                    self.toggle_slideshow(ctx);
+                } else if self.crop.is_some() {
                     self.crop = None;
+                } else if self.markup.drawing() {
+                    self.markup.cancel();
+                } else if self.annotating() {
+                    self.markup.on = false;
                 } else if self.trim_mode {
                     self.toggle_trim(ctx);
                 } else if self.tag_bar {
@@ -175,6 +181,13 @@ impl App {
                 }
             }
             Key::Enter if plain && self.crop.is_some() => self.apply_crop(),
+            // Ctrl+Z undoes a step while drawing (see `Action::Revert`).
+            Key::Z if self.annotating() && modifiers.command && modifiers.shift => {
+                self.step_annotations(ctx, markup::Command::Redo);
+            }
+            Key::Y if self.annotating() && modifiers.command && !modifiers.shift => {
+                self.step_annotations(ctx, markup::Command::Redo);
+            }
             _ if plain && self.crop.is_some() && keys::DIGITS[1..=5].contains(&key) => {
                 let index = keys::DIGITS[1..=5]
                     .iter()
@@ -214,6 +227,9 @@ impl App {
             Action::Save => self.save(ctx, SaveMode::Overwrite),
             Action::SaveCopy => self.save(ctx, SaveMode::Copy),
             Action::Open => self.open_dialog(ctx),
+            Action::Revert if self.annotating() => {
+                self.step_annotations(ctx, markup::Command::Undo)
+            }
             Action::Revert => self.revert(ctx),
             Action::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Action::Back => self.seek_by(-5.0),
@@ -242,6 +258,7 @@ impl App {
                 }
             }
             Action::Fullscreen => toggle_fullscreen(ctx),
+            Action::Slideshow => self.toggle_slideshow(ctx),
             Action::Help => self.page = Some(Page::Help(HelpTab::Keys)),
             Action::Trash => self.ask_trash(ctx),
             Action::Rename => self.start_rename(),

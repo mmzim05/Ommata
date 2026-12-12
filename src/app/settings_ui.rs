@@ -151,6 +151,46 @@ pub(super) fn settings_ui(
             ui.label(egui::RichText::new("Subtitles").strong());
             subtitle_settings(ui, settings, subtitles, palette);
         }
+        SettingsTab::Slideshow => {
+            ui.label(egui::RichText::new("Order").strong());
+            hand(ui.radio_value(
+                &mut settings.slideshow_order,
+                SlideshowOrder::Sequential,
+                "Sequential",
+            ));
+            hint(
+                ui,
+                "By date modified, starting from the open file and going round.",
+            );
+            hand(ui.radio_value(
+                &mut settings.slideshow_order,
+                SlideshowOrder::Random,
+                "Random",
+            ));
+            hint(
+                ui,
+                "Every file once, in a new order, before any comes again.",
+            );
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new("Timing").strong());
+            ui.horizontal(|ui| {
+                ui.label("Each photo stays for");
+                ui.add(
+                    egui::Slider::new(&mut settings.slideshow_seconds, 1.0..=60.0)
+                        .suffix(" s")
+                        .max_decimals(0),
+                );
+            });
+            hint(ui, "A video plays to its end before the next file.");
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new("While it runs").strong());
+            hand(ui.checkbox(&mut settings.slideshow_hide_top, "Hide the top bar"));
+            hand(ui.checkbox(
+                &mut settings.slideshow_hide_progress,
+                "Hide the progress bar",
+            ));
+            hint(ui, "Esc or F5 stops the slideshow.");
+        }
         SettingsTab::Keybinds => {}
     }
     change

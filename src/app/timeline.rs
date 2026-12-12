@@ -262,30 +262,6 @@ pub(super) fn wave_step(pixels_per_point: f32) -> f32 {
     (WAVE_STEP * pixels_per_point).round().max(2.0) / pixels_per_point
 }
 
-/// `texture` drawn to fill `rect`, turned `turns` quarter turns clockwise.
-pub(super) fn turned_image(texture: egui::TextureId, rect: Rect, turns: u8) -> Shape {
-    let edit = Edit {
-        turns: turns % 4,
-        ..Edit::default()
-    };
-    let mut mesh = Mesh::with_texture(texture);
-    let corners = [
-        (rect.left_top(), pos2(0.0, 0.0)),
-        (rect.right_top(), pos2(1.0, 0.0)),
-        (rect.right_bottom(), pos2(1.0, 1.0)),
-        (rect.left_bottom(), pos2(0.0, 1.0)),
-    ];
-    for (pos, point) in corners {
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos,
-            uv: edit.to_uv(point),
-            color: Color32::WHITE,
-        });
-    }
-    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
-    Shape::mesh(mesh)
-}
-
 /// The rows `top..bottom` (fractions of its height) of an unturned frame,
 /// filling `rect`.
 pub(super) fn cropped_rows(texture: egui::TextureId, rect: Rect, top: f32, bottom: f32) -> Shape {

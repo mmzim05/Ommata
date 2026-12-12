@@ -98,59 +98,67 @@ Rules:
 - Register as default handler (`.desktop` file with image/* and video/* MIME types).
 - AUR package.
 
-### 0.6.0: slideshow (planned, not started)
+### Slideshow (done in 0.6.1; #1)
 
-A slideshow mode the user turns on from the file that is open.
+A slideshow mode the user turns on from the file that is open (`F5`, or the
+play button in the top bar; `Esc` or `F5` stops it).
 
-- **Order**, picked in its settings:
-  - *Random*: each next file is picked at random from the open file's folder.
-  - *Sequential*: files play in date order, starting from the open file.
-- **Settings**: a Slideshow tab in Settings with the order and two options:
-  - Hide the top bar during a slideshow.
-  - Hide the progress bar during a slideshow.
-- Photos and videos both take part.
+- **Order**, picked in Settings, Slideshow:
+  - *Random*: every photo and video once, in a new order, before any comes
+    again.
+  - *Sequential*: by date modified, starting from the open file, going round.
+- A photo stays up for a set time (5 seconds, 1 to 60); a video plays to its
+  end. Audio files are skipped.
+- Options: hide the top bar, hide the progress bar.
 
-Still to decide: how long a photo stays up; whether a video plays to its end
-before the next file; how to start and stop the slideshow (key, button);
-whether Random may repeat a file before every file has played; which date
-Sequential sorts by (capture date from EXIF, or file modified time).
+Decided without asking, so open to change: the date is the file's modified
+time, not the EXIF capture date; the slideshow waits while a dialog, the crop
+or the annotation tools are in use.
 
-### Signed releases (planned, not started; #15)
+### Signed releases (done in 0.6.1; #15)
 
 Every release file is signed, so a corrupted or tampered download is
 detected instead of installed.
 
-- Each release publishes the AppImage, its `.zsync` file and a checksum
-  file (`SHA256SUMS`), plus a detached signature of the checksum file made
-  with a release key.
-- The public key is kept in the repo and shown in the README, with the
-  commands to check a download by hand.
+- Each release publishes the AppImage, its `.zsync` file and `SHA256SUMS`,
+  plus `SHA256SUMS.minisig`, a minisign signature of the checksum file made
+  with the release key. `scripts/sign-release.sh` makes both after
+  `scripts/build-appimage.sh`.
+- The public key is `release-key.pub` in the repo and in the README, with
+  the commands to check a download by hand.
 - The in-app updater checks the signature and the checksum of the
   downloaded AppImage before it replaces the running one, and refuses to
-  install on a mismatch (today it only checks that the new file starts and
-  reports the expected version).
-- The AppImage itself can also embed a signature for AppImage tools that
-  verify it.
+  install on a mismatch, a missing signature or a missing entry. Versions
+  before 0.6.1 do not check, so the first release that is checked is the one
+  after 0.6.1.
 
-Still to decide: the signing tool (minisign, GPG or Sigstore), where the
-private key lives (a CI secret on the tag build or the maintainer's
-machine), how a key is rotated, and whether the `PKGBUILD` checks the same
-signature.
+Decided without asking, so open to change: minisign (Ed25519, one small
+verifier crate, no GPG keyring); the private key lives on the maintainer's
+machine (`~/.local/share/ommata-release/release.key`, no passphrase), not in
+CI, because releases are built and uploaded by hand; rotating the key means a
+new `release-key.pub` and `RELEASE_KEY` in a release that is signed with the
+old key. Not done: a signature embedded in the AppImage itself, and a check in
+the AUR `PKGBUILD` (it is not in this repo).
 
-### Embeddable video player (planned, not started; #17)
+### Embeddable video player (first version in 0.6.1; #17)
 
 The video player can be built into other apps, so a new app that needs video
 does not make its own player. Its controls can be themed to match the app
 that hosts it.
 
-- The player is its own library, apart from the Ommata window.
-- The host app sets the player's colours, fonts and which controls show.
+- The player is its own library, apart from the Ommata window: `ommata-player`
+  decodes, `ommata-render` draws, and the new `ommata-embed` crate is the egui
+  widget (`EmbeddedPlayer`, `PlayerStyle`, `Controls`, `PlayerEvents`).
+- The host app sets the player's colours, font, rounding, bar height and which
+  controls show, or takes them from its own egui style.
 
-Still to decide: the language and interface a host calls it through (Rust
-crate, C interface), which toolkits a host may use (egui, Qt, GTK), how the
-host hands over a window or a texture to draw into, how much of the player
-(seek bar, subtitles, trim) is in the library, and licensing, since Ommata is
-GPL-3.0-or-later.
+Decided without asking, so open to change: a Rust crate for egui hosts first;
+the control bar has play and pause, seek, time and volume, and subtitles,
+trim and the waveform are left to the host through `EmbeddedPlayer::player()`;
+the host passes its wgpu render state (or none, for CPU decoding); the licence
+stays GPL-3.0-or-later, so a host links it under that licence. Not done: a C
+interface (for Qt or GTK hosts), a texture or window handed to a non-egui
+host, and moving Ommata's own bottom bar onto the widget.
 
 ## Open questions
 

@@ -88,35 +88,58 @@ impl App {
     }
 
     /// Space the edit bar takes under the top bar, with the gap after it;
-    /// none while it is closed or the file is not a photo.
+    /// none while it is closed or there is no file.
     pub(super) fn edit_bar_extent(&self) -> f32 {
-        let photo = self
-            .current()
-            .is_some_and(|path| library::kind(path) == Some(Kind::Image));
-        if self.edit_bar && photo {
+        if self.edit_bar && self.current().is_some() {
             self.edit_bar_height + 6.0
         } else {
             0.0
         }
     }
 
-    /// The edit bar, just under the top bar at `top`: the tools that change a
-    /// photo. Only open for photos.
+    /// The edit bar, just under the top bar at `top`: the tools that change
+    /// the current file (rotate, flip, crop and annotate for a photo, rotate
+    /// and trim for a video, trim for audio).
     pub(super) fn edit_bar(&mut self, ctx: &egui::Context, top: f32, opacity: f32) {
         if self.edit_bar_extent() == 0.0 {
             return;
         }
         let palette = self.theme.palette;
+        let kind = self.current_kind();
         let shown = egui::Area::new(Id::unique("edit bar"))
             .anchor(Align2::CENTER_TOP, vec2(0.0, top + 6.0))
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);
                 bar_frame(&palette).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let tips = self.edit_tips();
-                        let cropping = self.crop.is_some();
-                        let action = crop_ui::edit_buttons(ui, &tips.as_ref(), cropping);
-                        self.run_edit(action);
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| match kind {
+                            Some(Kind::Image) => {
+                                let tips = self.edit_tips();
+                                let cropping = self.crop.is_some();
+                                let action = crop_ui::edit_buttons(ui, &tips.as_ref(), cropping);
+                                self.run_edit(action);
+                                if self.can_annotate() {
+                                    let tip = "Annotate: draw, write arrows and shapes";
+                                    if icon_toggle(ui, Icon::Markup, self.annotating(), tip)
+                                        .clicked()
+                                    {
+                                        self.toggle_markup();
+                                    }
+                                }
+                            }
+                            Some(Kind::Video | Kind::Audio) => {
+                                if kind == Some(Kind::Video) {
+                                    let tips = self.edit_tips();
+                                    let action = crop_ui::rotate_buttons(ui, &tips.as_ref());
+                                    self.run_edit(action);
+                                }
+                                self.trim_button(ctx, ui);
+                            }
+                            None => {}
+                        });
+                        if self.annotating() {
+                            self.annotation_bar(ui);
+                        }
                     });
                 });
             });
@@ -316,6 +339,20 @@ impl App {
         }
     }
 
+    /// The trim button of a video's or an audio file's edit bar.
+    fn trim_button(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let key = |action| self.key_name(action).unwrap_or_default();
+        let tip = format!(
+            "Trim ({}), set in/out with {} / {}",
+            key(Action::Trim),
+            key(Action::TrimStart),
+            key(Action::TrimEnd)
+        );
+        if icon_toggle(ui, Icon::Trim, self.trim_mode, &tip).clicked() {
+            self.toggle_trim(ctx);
+        }
+    }
+
     /// The tools for the current file, saving, and the window buttons.
     pub(super) fn top_controls(
         &mut self,
@@ -334,30 +371,14 @@ impl App {
             }
             return;
         }
-        match kind {
-            Some(Kind::Image) => {
-                if icon_toggle(ui, Icon::Edit, self.edit_bar, "Edit").clicked() {
-                    self.edit_bar = !self.edit_bar;
-                }
+        if kind.is_some() && icon_toggle(ui, Icon::Edit, self.edit_bar, "Edit").clicked() {
+            self.edit_bar = !self.edit_bar;
+        }
+        if self.folder.files.len() > 1 {
+            let tip = self.tip("Slideshow", Action::Slideshow);
+            if icon_toggle(ui, Icon::Slideshow, self.slideshow.on, &tip).clicked() {
+                self.toggle_slideshow(ctx);
             }
-            Some(Kind::Video | Kind::Audio) => {
-                if kind == Some(Kind::Video) {
-                    let tips = self.edit_tips();
-                    let action = crop_ui::rotate_buttons(ui, &tips.as_ref());
-                    self.run_edit(action);
-                }
-                let key = |action| self.key_name(action).unwrap_or_default();
-                let tip = format!(
-                    "Trim ({}), set in/out with {} / {}",
-                    key(Action::Trim),
-                    key(Action::TrimStart),
-                    key(Action::TrimEnd)
-                );
-                if icon_toggle(ui, Icon::Trim, self.trim_mode, &tip).clicked() {
-                    self.toggle_trim(ctx);
-                }
-            }
-            None => {}
         }
         if icon_toggle(ui, Icon::Tag, self.tag_bar, "Tags and rating (Ctrl+K)").clicked() {
             self.toggle_tag_bar();

@@ -10,6 +10,7 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+pub mod annotate;
 pub mod bitmap;
 pub mod crop;
 pub mod ffmpeg;

@@ -20,7 +20,7 @@ pre-release-replacements = [
 [workspace]
 members = ["crates/*"]
 # A plain `cargo build` or `cargo test` covers every crate.
-default-members = [".", "crates/ommata-core", "crates/ommata-player", "crates/ommata-render", "crates/ommata-ui"]
+default-members = [".", "crates/ommata-core", "crates/ommata-embed", "crates/ommata-player", "crates/ommata-render", "crates/ommata-ui"]
 resolver = "3"
 
 # Versions and features of the dependencies the crates share.
@@ -37,6 +37,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 ommata-core = { path = "crates/ommata-core", default-features = false }
 ommata-player = { path = "crates/ommata-player", default-features = false }
 ommata-render = { path = "crates/ommata-render", default-features = false }
+ommata-embed = { path = "crates/ommata-embed", default-features = false }
 ommata-ui = { path = "crates/ommata-ui", default-features = false }
 
 [dependencies]
@@ -51,12 +52,18 @@ image.workspace = true
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 trash = "5"
 souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] }
+minisign-verify = "0.3"
+sha2 = "0.11"
 
 [features]
 # Link the minimal FFmpeg from scripts/build-ffmpeg.sh statically (single binary).
 # For development against the system FFmpeg: FFMPEG_DIR=/usr cargo run --no-default-features
 default = ["static"]
-static = ["ffmpeg-next/static", "ommata-core/static", "ommata-player/static", "ommata-render/static"]
+static = ["ffmpeg-next/static", "ommata-core/static", "ommata-player/static", "ommata-render/static", "ommata-embed/static"]
+
+[dev-dependencies]
+# A host app for the screenshot test of the embeddable player.
+ommata-embed.workspace = true
 
 [profile.release]
 lto = "fat"

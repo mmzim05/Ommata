@@ -33,6 +33,30 @@ pub fn color_image(bitmap: Bitmap) -> ColorImage {
 
 /// What the UI keeps for the video on screen: the texture of its CPU frames
 /// and of its hover thumbnails.
+/// `texture` drawn to fill `rect`, turned `turns` quarter turns clockwise.
+pub fn turned_image(texture: TextureId, rect: egui::Rect, turns: u8) -> egui::Shape {
+    let edit = ommata_core::picture::Edit {
+        turns: turns % 4,
+        ..Default::default()
+    };
+    let mut mesh = egui::Mesh::with_texture(texture);
+    let corners = [
+        (rect.left_top(), egui::pos2(0.0, 0.0)),
+        (rect.right_top(), egui::pos2(1.0, 0.0)),
+        (rect.right_bottom(), egui::pos2(1.0, 1.0)),
+        (rect.left_bottom(), egui::pos2(0.0, 1.0)),
+    ];
+    for (pos, point) in corners {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv: edit.to_uv(point),
+            color: egui::Color32::WHITE,
+        });
+    }
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    egui::Shape::mesh(mesh)
+}
+
 #[derive(Default)]
 pub struct VideoView {
     cpu_texture: Option<TextureHandle>,
@@ -200,7 +224,7 @@ mod tests {
     }
 
     /// The frame shown after an exact seek is the one FFmpeg decodes for that
-    /// time, with matching colours:
+    /// time, with matching colours (use an HD clip that is BT.709 or untagged):
     /// OMMATA_TEST_VIDEO=clip.mp4 cargo test --release gpu_seek_frame -- --ignored --nocapture
     #[test]
     #[ignore]
@@ -225,7 +249,12 @@ mod tests {
                 &format!("{:.6}", rig.player.frame_pts - 0.001),
             ])
             .args(["-i", &path, "-frames:v", "1", "-vf"])
-            .arg(format!("scale={width}:{height}:flags=bilinear"))
+            // An untagged HD clip is BT.709 to the player, as to every other
+            // one; swscale would assume BT.601 and the frames would differ
+            // by a colour matrix (#44).
+            .arg(format!(
+                "scale={width}:{height}:flags=bilinear:in_color_matrix=bt709"
+            ))
             .args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"])
             .output()
             .unwrap()
