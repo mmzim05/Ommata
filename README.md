@@ -74,6 +74,19 @@ up.
 
 <img src="docs/screenshots/crop.webp" alt="Cropping a photo to 16:9 and saving a copy" width="800" />
 
+### Annotate
+
+The pen button in a photo's edit tools opens the annotation tools: a pencil, a highlighter,
+lines and arrows (with an arrow, open arrow or dot at either end), shapes (rectangle,
+ellipse, triangle, diamond; outlined, or filled too) and two erasers, one that removes a
+whole mark with a click and one that rubs out part of it. Pick a colour, width and
+opacity; lines and outlines can be solid, dashed or dotted. Hold `Shift` to snap a line to
+15° steps or keep a shape square, and use the middle button to pan while drawing.
+`Ctrl+Z` undoes a step and `Ctrl+Shift+Z` redoes it while the tools are open. Marks are
+burned into the picture when you save, after any crop, turn or flip, and never touch the
+original until then. They are not kept if you close Ommata first, and camera RAW files
+can't be annotated.
+
 ### Tags, ratings and colour labels
 
 Sort a shoot as you step through it: one key adds a tag, rates a clip or rejects it, and

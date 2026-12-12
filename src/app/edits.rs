@@ -3,6 +3,58 @@
 use super::*;
 
 impl App {
+    /// Whether the current file is a photo that annotations can be saved into.
+    pub(super) fn can_annotate(&self) -> bool {
+        self.current().is_some_and(|path| {
+            library::kind(path) == Some(Kind::Image)
+                && picture::can_save(path)
+                && !picture::is_raw(path)
+        })
+    }
+
+    /// Whether drawing is on: the tools are open on a photo that is not being
+    /// cropped.
+    pub(super) fn annotating(&self) -> bool {
+        self.markup.on && self.edit_bar && self.crop.is_none() && self.can_annotate()
+    }
+
+    pub(super) fn toggle_markup(&mut self) {
+        self.markup.cancel();
+        self.markup.on = !self.markup.on;
+    }
+
+    /// Undo or redo the last annotation step of the current photo.
+    pub(super) fn step_annotations(&mut self, ctx: &egui::Context, command: markup::Command) {
+        let Some(layer) = self
+            .current()
+            .cloned()
+            .and_then(|path| self.layers.get_mut(&path))
+        else {
+            return;
+        };
+        self.markup.cancel();
+        let done = match command {
+            markup::Command::Undo => layer.undo(),
+            markup::Command::Redo => layer.redo(),
+        };
+        if !done {
+            self.notify(ctx, "Nothing to undo or redo");
+        }
+    }
+
+    /// The annotation tools, under the edit tools.
+    pub(super) fn annotation_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(path) = self.current().cloned() else {
+            return;
+        };
+        let layer = self.layers.get(&path);
+        let can_undo = layer.is_some_and(Layer::can_undo);
+        let can_redo = layer.is_some_and(Layer::can_redo);
+        if let Some(command) = self.markup.bar(ui, can_undo, can_redo) {
+            self.step_annotations(ui.ctx(), command);
+        }
+    }
+
     pub(super) fn start_crop(&mut self) {
         let Some(path) = self.current().cloned() else {
             return;
@@ -10,6 +62,8 @@ impl App {
         if self.current_kind() != Some(Kind::Image) {
             return;
         }
+        self.markup.on = false;
+        self.markup.cancel();
         let edit = self.edits.entry(path).or_default();
         let rect = edit
             .crop

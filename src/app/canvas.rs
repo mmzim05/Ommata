@@ -7,7 +7,7 @@ impl App {
         let palette = self.theme.palette;
         let response = ui.interact(rect, Id::unique("canvas"), Sense::click_and_drag());
         // Double-click fits the picture to the window again after zooming.
-        if response.double_clicked() && self.crop.is_none() {
+        if response.double_clicked() && self.crop.is_none() && !self.annotating() {
             self.zoom = None;
             self.pan = Vec2::ZERO;
         }
@@ -461,7 +461,13 @@ impl App {
             }
             let scale = self.zoom.unwrap_or(fit_scale);
             if overflow(scale) != Vec2::ZERO {
-                if response.dragged() {
+                // Drawing owns the primary button: pan with the middle one.
+                let panning = if self.annotating() {
+                    response.dragged_by(egui::PointerButton::Middle)
+                } else {
+                    response.dragged()
+                };
+                if panning {
                     self.pan += response.drag_delta();
                     self.zoom.get_or_insert(scale);
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
@@ -541,6 +547,19 @@ impl App {
         let shape = Shape::mesh(mesh);
         ui.painter().with_clip_rect(rect).add(shape.clone());
         self.drew(path, shape, Some(texture));
+
+        let view = markup::View {
+            rect: image_rect,
+            crop,
+            edit: shown,
+            size,
+        };
+        let layer = self.layers.get(path);
+        self.markup.paint(ui, path, layer, &view, rect);
+        if self.annotating() {
+            let layer = self.layers.entry(path.to_path_buf()).or_default();
+            self.markup.handle(ui, response, &view, layer);
+        }
 
         let palette = self.theme.palette;
         if let Some(tool) = self.crop.as_mut() {

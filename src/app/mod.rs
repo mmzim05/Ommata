@@ -8,6 +8,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Id, Key, Mesh, Pos2, Rect,
     Sense, Shape, Stroke, TextureHandle, TextureOptions, Vec2, pos2, vec2,
 };
+use ommata_core::annotate::Layer;
 use ommata_core::bitmap::Bitmap;
 use ommata_core::crop::{ASPECTS, CropTool};
 use ommata_core::library::{self, Kind};
@@ -23,6 +24,7 @@ use ommata_render::screen::{self, VideoView};
 use ommata_ui::crop_ui::{self, CropChoice, EditAction, EditTips};
 use ommata_ui::fonts;
 use ommata_ui::keys::{self, Action, Chord, Keymap};
+use ommata_ui::markup::{self, Markup};
 use ommata_ui::settings::Settings;
 use ommata_ui::tags::{self, Filter};
 use ommata_ui::theme::{Theme, lerp};
@@ -275,6 +277,9 @@ pub struct App {
     poster_sender: Sender<(PathBuf, Option<Bitmap>)>,
     poster_receiver: Receiver<(PathBuf, Option<Bitmap>)>,
     edits: HashMap<PathBuf, Edit>,
+    /// The annotations drawn on each photo, not yet saved.
+    layers: HashMap<PathBuf, Layer>,
+    markup: Markup,
     trims: HashMap<PathBuf, Trim>,
     trim_mode: bool,
     snap_sender: Sender<(PathBuf, f64)>,
@@ -438,6 +443,8 @@ impl App {
             poster_sender,
             poster_receiver,
             edits: HashMap::new(),
+            layers: HashMap::new(),
+            markup: Markup::default(),
             trims: HashMap::new(),
             trim_mode: false,
             snap_sender,
@@ -501,6 +508,7 @@ impl App {
 
     fn is_dirty(&self, path: &Path) -> bool {
         self.edits.get(path).is_some_and(|edit| !edit.is_identity())
+            || self.layers.get(path).is_some_and(Layer::has_marks)
             || self
                 .trims
                 .get(path)
@@ -516,7 +524,9 @@ impl App {
     }
 
     fn any_dirty(&self) -> bool {
-        self.edits.values().any(|edit| !edit.is_identity()) || !self.trims.is_empty()
+        self.edits.values().any(|edit| !edit.is_identity())
+            || self.layers.values().any(Layer::has_marks)
+            || !self.trims.is_empty()
     }
 
     fn notify(&mut self, ctx: &egui::Context, message: impl Into<String>) {
@@ -597,6 +607,7 @@ impl App {
                         }
                     }
                     self.edits.remove(&job.src);
+                    self.layers.remove(&job.src);
                     self.trims.remove(&job.src);
                     self.images.remove(&job.src);
                     if self

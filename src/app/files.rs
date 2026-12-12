@@ -50,10 +50,14 @@ impl App {
                     return;
                 }
                 let edit = self.edits.get(&src).copied().unwrap_or_default();
+                let marks = self
+                    .layers
+                    .get(&src)
+                    .map_or_else(Vec::new, |layer| layer.items().to_vec());
                 let (source, thread_ctx) = (src.clone(), ctx.clone());
                 std::thread::spawn(move || {
                     let result = save_to(&source, &dst, mode, trash, |temp| {
-                        picture::save(&source, temp, &edit)
+                        picture::save(&source, temp, &edit, &marks)
                     });
                     thread_ctx.request_repaint();
                     result.map(|note| (dst, note))
@@ -107,6 +111,8 @@ impl App {
         if let Some(path) = self.current().cloned() {
             let had = self.is_dirty(&path) || self.crop.is_some();
             self.edits.remove(&path);
+            self.layers.remove(&path);
+            self.markup.cancel();
             self.trims.remove(&path);
             self.crop = None;
             self.trim_mode = false;
@@ -208,6 +214,9 @@ impl App {
         if let Some(edit) = self.edits.remove(&old) {
             self.edits.insert(new.clone(), edit);
         }
+        if let Some(layer) = self.layers.remove(&old) {
+            self.layers.insert(new.clone(), layer);
+        }
         if let Some(trim) = self.trims.remove(&old) {
             self.trims.insert(new.clone(), trim);
         }
@@ -283,6 +292,7 @@ impl App {
     /// Drop everything held for `path`, which is gone, and move on.
     pub(super) fn forget_removed(&mut self, ctx: &egui::Context, path: &Path, message: String) {
         self.edits.remove(path);
+        self.layers.remove(path);
         self.trims.remove(path);
         self.images.remove(path);
         self.folder.meta.remove(path);

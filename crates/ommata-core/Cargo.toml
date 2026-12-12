@@ -17,6 +17,7 @@ emath.workspace = true
 rawler = "0.8.0"
 fast_image_resize = { version = "6.1.0", features = ["image", "rayon"] }
 quick-xml = "0.41"
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 
 [features]
 # Link FFmpeg statically, as the app does (see the root Cargo.toml).

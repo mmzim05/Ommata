@@ -9,6 +9,14 @@ the new version.
 
 ## [Unreleased]
 
+### Added
+
+- Annotations on photos: pencil, highlighter, line and arrow, shape and two erasers (whole
+  mark, or part of it), with colour, width, opacity, line style (solid, dashed, dotted),
+  arrow, open arrow and dot ends, and shape fill. Marks follow zoom, turns, flips and
+  crops, undo and redo with `Ctrl+Z` and `Ctrl+Shift+Z`, and are burned into the photo on
+  save.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added
