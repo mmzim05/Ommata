@@ -354,16 +354,44 @@ impl App {
         }
     }
 
+    /// Show the Open dialog on its own thread; `take_open_choice` opens the
+    /// file picked. Blocking the UI thread here made the compositor report
+    /// "Application Not Responding" for as long as the dialog was up.
     pub(super) fn open_dialog(&mut self, ctx: &egui::Context) {
+        if self.open_choice.is_some() {
+            return;
+        }
         let start = self
             .current()
             .and_then(|path| path.parent().map(Path::to_path_buf));
-        let mut dialog = rfd::FileDialog::new().set_title("Open");
-        if let Some(dir) = start {
-            dialog = dialog.set_directory(dir);
-        }
-        if let Some(path) = dialog.pick_file() {
-            self.open_path(ctx, &path);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new().set_title("Open");
+            if let Some(dir) = start {
+                dialog = dialog.set_directory(dir);
+            }
+            let _ = tx.send(dialog.pick_file());
+            ctx.request_repaint();
+        });
+        self.open_choice = Some(rx);
+    }
+
+    /// Open the file the Open dialog returned, once it is closed.
+    pub(super) fn take_open_choice(&mut self, ctx: &egui::Context) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(rx) = &self.open_choice else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(choice) => {
+                self.open_choice = None;
+                if let Some(path) = choice {
+                    self.open_path(ctx, &path);
+                }
+            }
+            Err(TryRecvError::Disconnected) => self.open_choice = None,
+            Err(TryRecvError::Empty) => {}
         }
     }
 }

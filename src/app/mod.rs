@@ -284,6 +284,9 @@ pub struct App {
     layers: HashMap<PathBuf, Layer>,
     markup: Markup,
     slideshow: Slideshow,
+    /// The Open dialog while it is up: it runs on its own thread so the window
+    /// keeps answering the compositor (a blocked one shows "not responding").
+    open_choice: Option<Receiver<Option<PathBuf>>>,
     trims: HashMap<PathBuf, Trim>,
     trim_mode: bool,
     snap_sender: Sender<(PathBuf, f64)>,
@@ -450,6 +453,7 @@ impl App {
             layers: HashMap::new(),
             markup: Markup::default(),
             slideshow: Slideshow::default(),
+            open_choice: None,
             trims: HashMap::new(),
             trim_mode: false,
             snap_sender,
@@ -719,6 +723,7 @@ impl eframe::App for App {
         }
         self.media_keys(&ctx);
         self.drive_slideshow(&ctx);
+        self.take_open_choice(&ctx);
         if let Some(due) = self.loads_due {
             let now = Instant::now();
             if now >= due {
