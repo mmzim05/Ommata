@@ -9,6 +9,8 @@ the new version.
 
 ## [Unreleased]
 
+## [0.6.3] - 2026-12-12
+
 ## [0.6.2] - 2026-12-12
 
 ### Fixed
@@ -361,7 +363,8 @@ First release.
 - File-manager thumbnailer.
 - AppImage release build.
 
-[Unreleased]: https://github.com/mmzim05/Ommata/compare/v0.6.2...HEAD
+[Unreleased]: https://github.com/mmzim05/Ommata/compare/v0.6.3...HEAD
+[0.6.3]: https://github.com/mmzim05/Ommata/releases/tag/v0.6.3
 [0.6.2]: https://github.com/mmzim05/Ommata/releases/tag/v0.6.2
 [0.6.1]: https://github.com/mmzim05/Ommata/releases/tag/v0.6.1
 [0.6.0]: https://github.com/mmzim05/Ommata/releases/tag/v0.6.0
