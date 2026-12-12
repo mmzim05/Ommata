@@ -11,6 +11,10 @@ the new version.
 
 ### Added
 
+- Slideshow: `F5` or the play button in the top bar runs a slideshow over the folder's
+  photos and videos, sequential by date modified or random without repeats. A photo stays up
+  for a time you set, a video plays to its end, and `Esc` stops it. Settings has a Slideshow
+  tab for the order, the time and hiding the top bar and the progress bar.
 - Annotations on photos: pencil, highlighter, line and arrow, shape and two erasers (whole
   mark, or part of it), with colour, width, opacity, line style (solid, dashed, dotted),
   arrow, open arrow and dot ends, and shape fill. Marks follow zoom, turns, flips and

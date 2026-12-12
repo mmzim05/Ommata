@@ -98,22 +98,22 @@ Rules:
 - Register as default handler (`.desktop` file with image/* and video/* MIME types).
 - AUR package.
 
-### 0.6.0: slideshow (planned, not started)
+### Slideshow (done in 0.6.1; #1)
 
-A slideshow mode the user turns on from the file that is open.
+A slideshow mode the user turns on from the file that is open (`F5`, or the
+play button in the top bar; `Esc` or `F5` stops it).
 
-- **Order**, picked in its settings:
-  - *Random*: each next file is picked at random from the open file's folder.
-  - *Sequential*: files play in date order, starting from the open file.
-- **Settings**: a Slideshow tab in Settings with the order and two options:
-  - Hide the top bar during a slideshow.
-  - Hide the progress bar during a slideshow.
-- Photos and videos both take part.
+- **Order**, picked in Settings, Slideshow:
+  - *Random*: every photo and video once, in a new order, before any comes
+    again.
+  - *Sequential*: by date modified, starting from the open file, going round.
+- A photo stays up for a set time (5 seconds, 1 to 60); a video plays to its
+  end. Audio files are skipped.
+- Options: hide the top bar, hide the progress bar.
 
-Still to decide: how long a photo stays up; whether a video plays to its end
-before the next file; how to start and stop the slideshow (key, button);
-whether Random may repeat a file before every file has played; which date
-Sequential sorts by (capture date from EXIF, or file modified time).
+Decided without asking, so open to change: the date is the file's modified
+time, not the EXIF capture date; the slideshow waits while a dialog, the crop
+or the annotation tools are in use.
 
 ### Signed releases (planned, not started; #15)
 

@@ -51,6 +51,8 @@ pub enum Icon {
     Check,
     /// A screen with two lines of text: subtitles.
     Subtitles,
+    /// A screen with a play triangle: the slideshow.
+    Slideshow,
     /// A scribbled line ending in an arrowhead: the annotation tools.
     Markup,
     /// A pencil: the freehand tool.
@@ -259,6 +261,19 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Colo
                 2.0,
             ));
             painter.circle_filled(at(0.0, 0.0), 1.4, color);
+        }
+        Icon::Slideshow => {
+            painter.rect_stroke(
+                Rect::from_min_size(at(-8.0, -6.5), vec2(16.0, 13.0)),
+                CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            painter.add(Shape::convex_polygon(
+                vec![at(-2.0, -3.0), at(3.5, 0.0), at(-2.0, 3.0)],
+                color,
+                Stroke::NONE,
+            ));
         }
         Icon::Trash => {
             painter.line_segment([at(-6.5, -4.5), at(6.5, -4.5)], stroke);
