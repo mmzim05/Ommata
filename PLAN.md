@@ -109,7 +109,9 @@ play button in the top bar; `Esc` or `F5` stops it).
   - *Sequential*: by date modified, starting from the open file, going round.
 - A photo stays up for a set time (5 seconds, 1 to 60); a video plays to its
   end. Audio files are skipped.
-- Options: hide the top bar, hide the progress bar.
+- It runs fullscreen with only an exit button (top right, auto-hiding) over a
+  background colour set in Settings (black by default). Transitions between files:
+  cut, fade, slide or random, with one transition time for all but a cut.
 
 Decided without asking, so open to change: the date is the file's modified
 time, not the EXIF capture date; the slideshow waits while a dialog, the crop
