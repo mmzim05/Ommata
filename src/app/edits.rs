@@ -21,6 +21,10 @@ impl App {
     pub(super) fn toggle_markup(&mut self) {
         self.markup.cancel();
         self.markup.on = !self.markup.on;
+        if self.markup.on {
+            // One mode at a time: the tools replace the tag bar.
+            self.tag_bar = false;
+        }
     }
 
     /// Undo or redo the last annotation step of the current photo.

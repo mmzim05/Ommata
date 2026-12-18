@@ -92,6 +92,7 @@ impl App {
             });
             if !typed.trim().is_empty() {
                 self.tag_bar = true;
+                self.markup.on = false;
                 self.focus_tag_input = true;
                 self.tag_input.push_str(&typed);
             }

@@ -246,6 +246,8 @@ impl Layer {
             return false;
         };
         self.items.remove(index);
+        // The mark is gone now, not when the step settles.
+        self.revision += 1;
         // Rubs before the first mark have nothing left to rub out.
         let first = self
             .items
