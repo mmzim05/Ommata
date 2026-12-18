@@ -174,9 +174,7 @@ impl App {
         self.tag_bar = !self.tag_bar;
         self.focus_tag_input = self.tag_bar;
         if self.tag_bar {
-            // One mode at a time: the tags replace the annotation tools.
-            self.markup.cancel();
-            self.markup.on = false;
+            self.only(Mode::Tags);
         }
     }
 
@@ -401,6 +399,9 @@ impl App {
         }
         if kind.is_some() && icon_toggle(ui, Icon::Edit, self.edit_bar, "Edit").clicked() {
             self.edit_bar = !self.edit_bar;
+            if self.edit_bar {
+                self.only(Mode::Edit);
+            }
         }
         if self.folder.files.len() > 1 {
             let tip = self.tip("Slideshow", Action::Slideshow);

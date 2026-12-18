@@ -44,6 +44,7 @@ mod canvas;
 mod chrome;
 mod dialogs;
 mod edits;
+use edits::Mode;
 mod files;
 mod folder;
 mod input;
