@@ -20,6 +20,8 @@ const PICK_REACH: f32 = 6.0;
 const HIGHLIGHT_OPACITY: f32 = 0.4;
 /// Widths are shown in thousandths of the photo's shorter side.
 const WIDTH_UNIT: f32 = 0.001;
+/// Below this much room (screen points) the bar's rows wrap.
+const NARROW: f32 = 600.0;
 const COLORS: [Color32; 7] = [
     Color32::from_rgb(230, 57, 70),
     Color32::from_rgb(255, 159, 28),
@@ -42,15 +44,21 @@ pub enum Tool {
     Rub,
 }
 
+/// Tools that share one button in the bar, with the others in its menu.
+const DRAW: [Tool; 3] = [Tool::Pencil, Tool::Line, Tool::Shape];
+const ERASE: [Tool; 2] = [Tool::Eraser, Tool::Rub];
+
 impl Tool {
-    const ALL: [Tool; 6] = [
-        Tool::Pencil,
-        Tool::Highlighter,
-        Tool::Line,
-        Tool::Shape,
-        Tool::Eraser,
-        Tool::Rub,
-    ];
+    fn name(self) -> &'static str {
+        match self {
+            Tool::Pencil => "Pencil",
+            Tool::Highlighter => "Highlighter",
+            Tool::Line => "Line and arrow",
+            Tool::Shape => "Shape",
+            Tool::Eraser => "Object eraser",
+            Tool::Rub => "Rubber",
+        }
+    }
 
     fn icon(self) -> Icon {
         match self {
@@ -144,6 +152,10 @@ pub struct Markup {
     /// The annotation tools are on.
     pub on: bool,
     pub tool: Tool,
+    /// What the Draw and Erase buttons last chose: the button shows it and a
+    /// click picks it, so the buttons never move.
+    draw_tool: Tool,
+    erase_tool: Tool,
     color: Color32,
     opacity: f32,
     pencil_width: f32,
@@ -170,6 +182,8 @@ impl Default for Markup {
         Self {
             on: false,
             tool: Tool::Pencil,
+            draw_tool: Tool::Pencil,
+            erase_tool: Tool::Eraser,
             color: COLORS[0],
             opacity: 1.0,
             pencil_width: 5.0 * WIDTH_UNIT,
@@ -224,29 +238,111 @@ impl Markup {
     /// The tools, colours and the options of the tool in use.
     pub fn bar(&mut self, ui: &mut Ui, can_undo: bool, can_redo: bool) -> Option<Command> {
         let mut command = None;
-        ui.vertical(|ui| {
-            ui.horizontal(|ui| {
-                for tool in Tool::ALL {
-                    if icon_toggle(ui, tool.icon(), self.tool == tool, tool.tip()).clicked() {
-                        self.tool = tool;
-                        self.cancel();
-                    }
-                }
-                ui.separator();
-                self.colors(ui);
-                ui.separator();
-                let undo = ui.add_enabled(can_undo, egui::Button::new("Undo"));
-                if hand(undo).on_hover_text("Undo (Ctrl+Z)").clicked() {
-                    command = Some(Command::Undo);
-                }
-                let redo = ui.add_enabled(can_redo, egui::Button::new("Redo"));
-                if hand(redo).on_hover_text("Redo (Ctrl+Shift+Z)").clicked() {
-                    command = Some(Command::Redo);
-                }
-            });
-            ui.horizontal(|ui| self.options(ui));
+        row(ui, |ui| {
+            let draw = self.draw_tool;
+            self.tool_group(ui, draw, &DRAW);
+            self.tool_group(ui, Tool::Highlighter, &[Tool::Highlighter]);
+            let erase = self.erase_tool;
+            self.tool_group(ui, erase, &ERASE);
+            ui.separator();
+            let undo = ui.add_enabled(can_undo, egui::Button::new("Undo"));
+            if hand(undo).on_hover_text("Undo (Ctrl+Z)").clicked() {
+                command = Some(Command::Undo);
+            }
+            let redo = ui.add_enabled(can_redo, egui::Button::new("Redo"));
+            if hand(redo).on_hover_text("Redo (Ctrl+Shift+Z)").clicked() {
+                command = Some(Command::Redo);
+            }
         });
+        row(ui, |ui| self.colors(ui));
+        self.options(ui);
         command
+    }
+
+    /// One button for a group of tools: it shows the group's current tool and
+    /// picks it; a small arrow beside it lists the others.
+    fn tool_group(&mut self, ui: &mut Ui, shown: Tool, group: &[Tool]) {
+        let selected = group.contains(&self.tool);
+        if icon_toggle(ui, shown.icon(), selected, shown.tip()).clicked() {
+            self.select(shown);
+        }
+        if group.len() < 2 {
+            return;
+        }
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(14.0, crate::widgets::ICON_SIZE), egui::Sense::click());
+        let response = hand(response).on_hover_text("More tools");
+        let color = if response.hovered() {
+            ui.visuals().strong_text_color()
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let c = rect.center() + vec2(0.0, 6.0);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                c + vec2(-3.5, -2.0),
+                c + vec2(3.5, -2.0),
+                c + vec2(0.0, 2.5),
+            ],
+            color,
+            egui::Stroke::NONE,
+        ));
+        let mut chosen = None;
+        egui::Popup::menu(&response).show(|ui| {
+            for &tool in group {
+                if ui
+                    .selectable_label(self.tool == tool, tool.name())
+                    .on_hover_text(tool.tip())
+                    .clicked()
+                {
+                    chosen = Some(tool);
+                }
+            }
+        });
+        if let Some(tool) = chosen {
+            self.select(tool);
+        }
+    }
+
+    fn select(&mut self, tool: Tool) {
+        match tool {
+            Tool::Pencil | Tool::Line | Tool::Shape => self.draw_tool = tool,
+            Tool::Eraser | Tool::Rub => self.erase_tool = tool,
+            Tool::Highlighter => {}
+        }
+        self.tool = tool;
+        self.cancel();
+    }
+
+    /// The circle under the pointer: as wide as the mark it will make, or as
+    /// far as the object eraser reaches.
+    pub fn brush_cursor(&self, ui: &Ui, response: &Response, view: &View) {
+        let Some(pos) = ui.input(|i| i.pointer.latest_pos()) else {
+            return;
+        };
+        if !response.hovered() && !self.active {
+            return;
+        }
+        let across = view.scale() * view.short_side();
+        let radius = match self.tool {
+            Tool::Pencil => self.pencil_width * across / 2.0,
+            Tool::Highlighter => self.highlighter_width * across / 2.0,
+            Tool::Line | Tool::Shape => self.line_width * across / 2.0,
+            Tool::Rub => self.rub_width * across / 2.0,
+            Tool::Eraser => PICK_REACH,
+        }
+        .max(1.5);
+        ui.ctx().set_cursor_icon(CursorIcon::None);
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("brush cursor"),
+        ));
+        // Dark outside, light inside: seen on any photo.
+        painter.circle_stroke(pos, radius + 0.5, egui::Stroke::new(1.0, Color32::BLACK));
+        painter.circle_stroke(pos, radius - 0.5, egui::Stroke::new(1.0, Color32::WHITE));
+        if radius < 4.0 {
+            painter.circle_filled(pos, 1.0, Color32::WHITE);
+        }
     }
 
     fn colors(&mut self, ui: &mut Ui) {
@@ -272,32 +368,42 @@ impl Markup {
 
     fn options(&mut self, ui: &mut Ui) {
         match self.tool {
-            Tool::Pencil => {
+            Tool::Pencil => row(ui, |ui| {
                 width_slider(ui, "Width", &mut self.pencil_width);
                 opacity_slider(ui, &mut self.opacity);
-            }
-            Tool::Highlighter => width_slider(ui, "Width", &mut self.highlighter_width),
+            }),
+            Tool::Highlighter => row(ui, |ui| {
+                width_slider(ui, "Width", &mut self.highlighter_width);
+            }),
             Tool::Line => {
-                width_slider(ui, "Width", &mut self.line_width);
-                opacity_slider(ui, &mut self.opacity);
-                style_picker(ui, &mut self.style);
-                end_picker(ui, "Start", &mut self.start);
-                end_picker(ui, "End", &mut self.end);
+                row(ui, |ui| {
+                    width_slider(ui, "Width", &mut self.line_width);
+                    opacity_slider(ui, &mut self.opacity);
+                });
+                row(ui, |ui| {
+                    style_picker(ui, &mut self.style);
+                    end_picker(ui, "Start", &mut self.start);
+                    end_picker(ui, "End", &mut self.end);
+                });
             }
             Tool::Shape => {
-                width_slider(ui, "Outline", &mut self.line_width);
-                opacity_slider(ui, &mut self.opacity);
-                style_picker(ui, &mut self.style);
-                shape_picker(ui, &mut self.shape);
-                ui.checkbox(&mut self.filled, "Fill");
-                if self.filled {
-                    ui.color_edit_button_srgba(&mut self.fill);
-                }
+                row(ui, |ui| {
+                    width_slider(ui, "Outline", &mut self.line_width);
+                    opacity_slider(ui, &mut self.opacity);
+                });
+                row(ui, |ui| {
+                    style_picker(ui, &mut self.style);
+                    shape_picker(ui, &mut self.shape);
+                    ui.checkbox(&mut self.filled, "Fill");
+                    if self.filled {
+                        ui.color_edit_button_srgba(&mut self.fill);
+                    }
+                });
             }
-            Tool::Eraser => {
+            Tool::Eraser => row(ui, |ui| {
                 ui.label("Click a mark to remove it. The photo is never touched.");
-            }
-            Tool::Rub => width_slider(ui, "Size", &mut self.rub_width),
+            }),
+            Tool::Rub => row(ui, |ui| width_slider(ui, "Size", &mut self.rub_width)),
         }
     }
 
@@ -526,6 +632,31 @@ fn color_image(bitmap: Bitmap) -> egui::ColorImage {
         .map(|&[red, green, blue, alpha]| Color32::from_rgba_premultiplied(red, green, blue, alpha))
         .collect();
     egui::ColorImage::new(bitmap.size, pixels)
+}
+
+/// A row of the bar, centred: the width it took last frame says how far to
+/// start from the left. In a window too narrow for the bar its items wrap.
+pub fn row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    if ui.available_width() < NARROW {
+        ui.horizontal_wrapped(add);
+        return;
+    }
+    let id = ui.next_auto_id();
+    let known: Option<f32> = ui.data(|data| data.get_temp(id));
+    let pad = known.map_or(0.0, |width| ((ui.available_width() - width) / 2.0).max(0.0));
+    let mut width = 0.0;
+    ui.horizontal(|ui| {
+        if pad > 0.0 {
+            ui.add_space(pad);
+        }
+        let start = ui.cursor().left();
+        add(ui);
+        width = ui.min_rect().right() - start;
+    });
+    if known.is_none_or(|known| (known - width).abs() > 0.5) {
+        ui.data_mut(|data| data.insert_temp(id, width));
+        ui.ctx().request_repaint();
+    }
 }
 
 fn width_slider(ui: &mut Ui, label: &str, width: &mut f32) {

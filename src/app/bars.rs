@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// Width of the edit bar while the annotation tools are open (less in a narrow
+/// window).
+const ANNOTATION_BAR_WIDTH: f32 = 620.0;
+
 impl App {
     /// The top bar; returns its bottom edge, or `None` with no file open.
     pub(super) fn top_bar(&mut self, ctx: &egui::Context, opacity: f32) -> Option<f32> {
@@ -111,8 +115,24 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);
                 bar_frame(&palette).show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| match kind {
+                    // Rows wrap inside the window instead of running off it.
+                    let room = ctx.content_rect().width() - 2.0 * BAR_MARGIN - 40.0;
+                    ui.set_max_width(room);
+                    if self.annotating() {
+                        // One width and centred rows: the edit icons stay
+                        // where they are whatever the tool.
+                        ui.set_width(room.min(ANNOTATION_BAR_WIDTH));
+                    }
+                    // Centred only while the tools are open: otherwise the
+                    // bar is as wide as the icons and sits in the middle.
+                    let align = if self.annotating() {
+                        egui::Align::Center
+                    } else {
+                        egui::Align::Min
+                    };
+                    ui.with_layout(egui::Layout::top_down(align), |ui| {
+                        let annotating = self.annotating();
+                        let icons = |ui: &mut egui::Ui| match kind {
                             Some(Kind::Image) => {
                                 let tips = self.edit_tips();
                                 let cropping = self.crop.is_some();
@@ -136,9 +156,12 @@ impl App {
                                 self.trim_button(ctx, ui);
                             }
                             None => {}
-                        });
-                        if self.annotating() {
+                        };
+                        if annotating {
+                            markup::row(ui, icons);
                             self.annotation_bar(ui);
+                        } else {
+                            ui.horizontal(icons);
                         }
                     });
                 });
@@ -150,6 +173,11 @@ impl App {
     pub(super) fn toggle_tag_bar(&mut self) {
         self.tag_bar = !self.tag_bar;
         self.focus_tag_input = self.tag_bar;
+        if self.tag_bar {
+            // One mode at a time: the tags replace the annotation tools.
+            self.markup.cancel();
+            self.markup.on = false;
+        }
     }
 
     /// The tag bar, just under the top bar at `top`: rating, label, a field

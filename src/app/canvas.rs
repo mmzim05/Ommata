@@ -554,11 +554,16 @@ impl App {
             edit: shown,
             size,
         };
-        let layer = self.layers.get(path);
-        self.markup.paint(ui, path, layer, &view, rect);
+        // Handled before painting, so a mark rubbed out or drawn shows in
+        // the same frame.
         if self.annotating() {
             let layer = self.layers.entry(path.to_path_buf()).or_default();
             self.markup.handle(ui, response, &view, layer);
+        }
+        let layer = self.layers.get(path);
+        self.markup.paint(ui, path, layer, &view, rect);
+        if self.annotating() {
+            self.markup.brush_cursor(ui, response, &view);
         }
 
         let palette = self.theme.palette;
