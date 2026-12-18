@@ -91,8 +91,8 @@ impl App {
                     .collect()
             });
             if !typed.trim().is_empty() {
+                self.only(Mode::Tags);
                 self.tag_bar = true;
-                self.markup.on = false;
                 self.focus_tag_input = true;
                 self.tag_input.push_str(&typed);
             }

@@ -194,8 +194,7 @@ impl App {
             self.notify(ctx, "A slideshow needs at least two photos or videos");
             return;
         }
-        self.crop = None;
-        self.markup.on = false;
+        self.only(Mode::Slideshow);
         let order = self.settings.slideshow_order;
         self.slideshow.start(&self.folder.files, &current, order);
         self.notify(ctx, "Slideshow started: Esc or F5 stops it");
