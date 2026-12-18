@@ -183,13 +183,45 @@ pub(super) fn settings_ui(
             });
             hint(ui, "A video plays to its end before the next file.");
             ui.add_space(10.0);
+            ui.label(egui::RichText::new("Transition").strong());
+            ui.horizontal(|ui| {
+                ui.label("Between files");
+                egui::ComboBox::from_id_salt("slideshow transition")
+                    .selected_text(settings.slideshow_transition.label())
+                    .show_ui(ui, |ui| {
+                        for option in Transition::ALL {
+                            ui.selectable_value(
+                                &mut settings.slideshow_transition,
+                                option,
+                                option.label(),
+                            );
+                        }
+                    });
+            });
+            ui.add_enabled_ui(settings.slideshow_transition != Transition::Cut, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Takes");
+                    ui.add(
+                        egui::Slider::new(&mut settings.slideshow_transition_seconds, 0.1..=3.0)
+                            .suffix(" s")
+                            .max_decimals(1),
+                    );
+                });
+            });
+            hint(ui, "The time is the same for every transition but a cut.");
+            ui.add_space(10.0);
             ui.label(egui::RichText::new("While it runs").strong());
-            hand(ui.checkbox(&mut settings.slideshow_hide_top, "Hide the top bar"));
-            hand(ui.checkbox(
-                &mut settings.slideshow_hide_progress,
-                "Hide the progress bar",
-            ));
-            hint(ui, "Esc or F5 stops the slideshow.");
+            ui.horizontal(|ui| {
+                ui.label("Background");
+                let mut color = rgb(settings.slideshow_background);
+                if ui.color_edit_button_srgba(&mut color).changed() {
+                    settings.slideshow_background = [color.r(), color.g(), color.b()];
+                }
+            });
+            hint(
+                ui,
+                "The slideshow fills the screen and shows only an exit button, top right. Esc or F5 stops it.",
+            );
         }
         SettingsTab::Keybinds => {}
     }

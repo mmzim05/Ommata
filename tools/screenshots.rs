@@ -550,8 +550,7 @@ fn slideshow_screenshots() {
         let mut app = App::new(&creation, Loader::new(), None);
         app.settings.slideshow_seconds = 1.0;
         app.settings.slideshow_order = order;
-        app.settings.slideshow_hide_top = true;
-        app.settings.slideshow_hide_progress = true;
+        app.settings.slideshow_transition = ommata_ui::settings::Transition::Cut;
         app.open_path(&ctx, &root.join("photo0.png"));
         let shot = root.with_file_name(format!("slideshow-{order:?}.png"));
         for _ in 0..30 {

@@ -42,10 +42,60 @@ pub struct Settings {
     pub slideshow_order: SlideshowOrder,
     /// Seconds a photo stays up in a slideshow.
     pub slideshow_seconds: f32,
-    /// Keep the top bar hidden during a slideshow.
-    pub slideshow_hide_top: bool,
-    /// Keep the progress bar hidden during a slideshow.
-    pub slideshow_hide_progress: bool,
+    /// What the screen is filled with behind a slideshow's pictures.
+    pub slideshow_background: [u8; 3],
+    /// How a slideshow moves from one file to the next.
+    pub slideshow_transition: Transition,
+    /// Seconds a fade or slide takes; a cut takes none.
+    pub slideshow_transition_seconds: f32,
+}
+
+/// How a slideshow moves on to the next file.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Transition {
+    /// The next file replaces the shown one at once.
+    Cut,
+    /// The next file fades in over the shown one.
+    #[default]
+    Fade,
+    /// The next file slides in from the right, pushing the shown one out.
+    Slide,
+    /// A different one of the others each time.
+    Random,
+}
+
+impl Transition {
+    pub const ALL: [Transition; 4] = [
+        Transition::Cut,
+        Transition::Fade,
+        Transition::Slide,
+        Transition::Random,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Transition::Cut => "Cut",
+            Transition::Fade => "Fade",
+            Transition::Slide => "Slide",
+            Transition::Random => "Random",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Transition::Cut => "cut",
+            Transition::Fade => "fade",
+            Transition::Slide => "slide",
+            Transition::Random => "random",
+        }
+    }
+
+    fn from_name(name: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|transition| transition.name() == name)
+            .unwrap_or_default()
+    }
 }
 
 /// The order of a slideshow.
@@ -95,8 +145,9 @@ impl Default for Settings {
             subtitle_background: 0.0,
             slideshow_order: SlideshowOrder::Sequential,
             slideshow_seconds: 5.0,
-            slideshow_hide_top: false,
-            slideshow_hide_progress: false,
+            slideshow_background: [0, 0, 0],
+            slideshow_transition: Transition::Fade,
+            slideshow_transition_seconds: 0.6,
         }
     }
 }
@@ -200,8 +251,18 @@ impl Settings {
                     settings.slideshow_seconds =
                         value.parse().unwrap_or(settings.slideshow_seconds);
                 }
-                "slideshow_hide_top" => settings.slideshow_hide_top = value == "true",
-                "slideshow_hide_progress" => settings.slideshow_hide_progress = value == "true",
+                "slideshow_background" => {
+                    settings.slideshow_background =
+                        parse_hex(value).unwrap_or(settings.slideshow_background);
+                }
+                "slideshow_transition" => {
+                    settings.slideshow_transition = Transition::from_name(value);
+                }
+                "slideshow_transition_seconds" => {
+                    settings.slideshow_transition_seconds = value
+                        .parse()
+                        .unwrap_or(settings.slideshow_transition_seconds);
+                }
                 _ => {}
             }
         }
@@ -217,6 +278,7 @@ impl Settings {
         self.subtitle_outline = self.subtitle_outline.clamp(0.0, 3.0);
         self.subtitle_background = self.subtitle_background.clamp(0.0, 1.0);
         self.slideshow_seconds = self.slideshow_seconds.clamp(1.0, 60.0);
+        self.slideshow_transition_seconds = self.slideshow_transition_seconds.clamp(0.1, 3.0);
         self
     }
 
@@ -243,7 +305,8 @@ impl Settings {
                  wave_max = {}\nwave_smooth = {}\nsubtitle_size = {}\nsubtitle_font = {}\n\
                  subtitle_color = {}\nsubtitle_outline_color = {}\nsubtitle_outline = {}\n\
                  subtitle_background = {}\nslideshow_order = {}\nslideshow_seconds = {}\n\
-                 slideshow_hide_top = {}\nslideshow_hide_progress = {}\n",
+                 slideshow_background = {}\nslideshow_transition = {}\n\
+                 slideshow_transition_seconds = {}\n",
                 self.check_updates,
                 self.waveform,
                 if self.wave_filled { "filled" } else { "bars" },
@@ -261,8 +324,9 @@ impl Settings {
                     SlideshowOrder::Sequential => "sequential",
                 },
                 self.slideshow_seconds,
-                self.slideshow_hide_top,
-                self.slideshow_hide_progress
+                hex(self.slideshow_background),
+                self.slideshow_transition.name(),
+                self.slideshow_transition_seconds
             )
             + &self.keys.to_settings()
     }
@@ -287,8 +351,9 @@ mod tests {
         settings.subtitle_background = 0.5;
         settings.slideshow_order = SlideshowOrder::Random;
         settings.slideshow_seconds = 8.0;
-        settings.slideshow_hide_top = true;
-        settings.slideshow_hide_progress = true;
+        settings.slideshow_background = [20, 30, 40];
+        settings.slideshow_transition = Transition::Slide;
+        settings.slideshow_transition_seconds = 1.2;
         settings.keys.set(crate::keys::Action::Mute, Vec::new());
         assert_eq!(Settings::parse(&settings.to_text()), settings);
     }

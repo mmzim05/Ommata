@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// The parts of the window that exclude one another.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Edit,
+    Tags,
+    Slideshow,
+}
+
 impl App {
     /// Whether the current file is a photo that annotations can be saved into.
     pub(super) fn can_annotate(&self) -> bool {
@@ -18,13 +26,26 @@ impl App {
         self.markup.on && self.edit_bar && self.crop.is_none() && self.can_annotate()
     }
 
+    /// Close what is open besides `keep`: the edit bar (and its annotation
+    /// tools and crop), the tag bar and the slideshow work one at a time.
+    pub(super) fn only(&mut self, keep: Mode) {
+        if keep != Mode::Edit {
+            self.edit_bar = false;
+            self.crop = None;
+            self.markup.cancel();
+            self.markup.on = false;
+        }
+        if keep != Mode::Tags {
+            self.tag_bar = false;
+        }
+        if keep != Mode::Slideshow && self.slideshow.on {
+            self.slideshow.stop();
+        }
+    }
+
     pub(super) fn toggle_markup(&mut self) {
         self.markup.cancel();
         self.markup.on = !self.markup.on;
-        if self.markup.on {
-            // One mode at a time: the tools replace the tag bar.
-            self.tag_bar = false;
-        }
     }
 
     /// Undo or redo the last annotation step of the current photo.

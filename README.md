@@ -93,8 +93,9 @@ Press `F5` (or the play button in the top bar) to run a slideshow over the folde
 and videos, from the open file. Each photo stays up for a set time, and a video plays to
 its end before the next file. The order is sequential (by date modified, round and round) or
 random (every file once before any comes again). `Esc` or `F5` stops it. In Settings, under
-**Slideshow**, set the order, how long a photo stays, and whether to hide the top bar and
-the progress bar while it runs.
+**Slideshow**, set the order, how long a photo stays, the transition (cut, fade, slide or
+random) and how long it takes, and the background colour. A slideshow runs fullscreen and
+shows only the picture and an exit button, top right, that hides with the cursor.
 
 ### Tags, ratings and colour labels
 

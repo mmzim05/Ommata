@@ -25,7 +25,7 @@ use ommata_ui::crop_ui::{self, CropChoice, EditAction, EditTips};
 use ommata_ui::fonts;
 use ommata_ui::keys::{self, Action, Chord, Keymap};
 use ommata_ui::markup::{self, Markup};
-use ommata_ui::settings::{Settings, SlideshowOrder};
+use ommata_ui::settings::{Settings, SlideshowOrder, Transition};
 use ommata_ui::tags::{self, Filter};
 use ommata_ui::theme::{Theme, lerp};
 use ommata_ui::widgets::{
@@ -44,6 +44,7 @@ mod canvas;
 mod chrome;
 mod dialogs;
 mod edits;
+use edits::Mode;
 mod files;
 mod folder;
 mod input;
@@ -124,6 +125,18 @@ pub fn resolve_start(path: &Path, loader: &Loader) -> Start {
         loader.spawn(first.clone());
     }
     Start { files, index }
+}
+
+/// A slideshow moving from one file to the next: the file left, drawn out as
+/// the next comes in.
+struct Change {
+    from: Drawn,
+    /// Fade or slide (a random choice is made when the change begins).
+    effect: Transition,
+    /// When the asked-for file was first drawn, which starts the clock.
+    started: Option<f64>,
+    /// When the change was asked for: the next file may never load.
+    asked: f64,
 }
 
 /// A picture the canvas drew, kept to draw again while the next file has
@@ -274,6 +287,11 @@ pub struct App {
     /// What was drawn for the file just left: it stays on screen until the
     /// new file has a picture, instead of a blank screen.
     held: Option<Drawn>,
+    /// The slideshow's change from one file to the next, while it runs.
+    change: Option<Change>,
+    /// Whether the window was fullscreen before the slideshow made it so; set
+    /// while a slideshow runs, to put the window back after.
+    slideshow_fullscreen: Option<bool>,
     /// Frame one of the current video and the ones either side of it, shown
     /// the moment one opens; `None` while decoding or when it has none.
     posters: HashMap<PathBuf, Option<egui::TextureHandle>>,
@@ -446,6 +464,8 @@ impl App {
             tag_bar_height: 46.0,
             help_search: String::new(),
             held: None,
+            change: None,
+            slideshow_fullscreen: None,
             posters: HashMap::new(),
             poster_sender,
             poster_receiver,
@@ -766,33 +786,35 @@ impl eframe::App for App {
             .current()
             .is_some_and(|path| library::kind(path) == Some(Kind::Video));
         let lit = ctx.animate_bool_with_time(Id::unique("lit borders"), visible || !playing, 0.6);
-        let background = lerp(Color32::BLACK, self.theme.palette.bg, lit);
+        let slideshow = self.slideshow.on;
+        let background = if slideshow {
+            rgb(self.settings.slideshow_background)
+        } else {
+            lerp(Color32::BLACK, self.theme.palette.bg, lit)
+        };
         let rect = ui.max_rect();
         ui.painter().rect_filled(rect, 0.0, background);
-        self.canvas(ui, rect);
-        self.nav_arrows(ui, rect);
-
         self.bottom_bar_top = None;
-        // A slideshow can keep the bars away altogether.
-        let (hide_top, hide_progress) = (
-            self.slideshow.on && self.settings.slideshow_hide_top,
-            self.slideshow.on && self.settings.slideshow_hide_progress,
-        );
-        if opacity > 0.0 {
-            let top = if hide_top {
-                None
-            } else {
-                self.top_bar(&ctx, opacity)
-            };
-            self.top_bar_bottom = top;
-            if let Some(bottom) = top {
-                self.edit_bar(&ctx, bottom, opacity);
-                if self.tag_bar {
-                    let below = bottom + self.edit_bar_extent();
-                    self.tag_bar(&ctx, below, opacity);
-                }
+        if slideshow {
+            // Only the picture, and an exit button that hides with the cursor.
+            self.slideshow_canvas(ui, rect);
+            self.top_bar_bottom = None;
+            if opacity > 0.0 {
+                self.slideshow_exit(&ctx, opacity);
             }
-            if !hide_progress {
+        } else {
+            self.canvas(ui, rect);
+            self.nav_arrows(ui, rect);
+            if opacity > 0.0 {
+                let top = self.top_bar(&ctx, opacity);
+                self.top_bar_bottom = top;
+                if let Some(bottom) = top {
+                    self.edit_bar(&ctx, bottom, opacity);
+                    if self.tag_bar {
+                        let below = bottom + self.edit_bar_extent();
+                        self.tag_bar(&ctx, below, opacity);
+                    }
+                }
                 self.bottom_bar(&ctx, opacity);
             }
         }
