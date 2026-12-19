@@ -3,6 +3,8 @@
 //! `video::Screen`). It needs no window and no UI toolkit.
 
 pub mod grain;
+mod hwaccel;
+pub mod nvdec;
 pub mod preview;
 pub mod subtitle;
 pub mod vaapi;

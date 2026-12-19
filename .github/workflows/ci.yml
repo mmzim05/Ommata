@@ -47,7 +47,7 @@ jobs:
         if: steps.ffmpeg.outputs.cache-hit != 'true'
         # The Rust cache may have restored half-built source folders.
         run: |
-          rm -rf target/dav1d-* target/ffmpeg-*
+          rm -rf target/dav1d-* target/ffmpeg-* target/nv-codec-headers-*
           ./scripts/build-ffmpeg.sh
 
       - name: Check FFmpeg is there

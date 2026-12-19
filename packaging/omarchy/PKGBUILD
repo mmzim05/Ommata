@@ -33,14 +33,17 @@ makedepends=('cargo' 'clang' 'meson' 'nasm' 'ninja')
 options=('!lto' '!debug')
 _ffmpeg=9.0.2
 _dav1d=1.5.4
+_nvcodec=13.0.19.0
 source=(
   "$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
   "https://ffmpeg.org/releases/ffmpeg-$_ffmpeg.tar.xz"
   "https://downloads.videolan.org/pub/videolan/dav1d/$_dav1d/dav1d-$_dav1d.tar.xz"
+  "nv-codec-headers-$_nvcodec.tar.gz::https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/n$_nvcodec.tar.gz"
 )
 sha256sums=('SKIP'
             '8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e'
-            '686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5')
+            '686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5'
+            '86d15d1a7c0ac73a0eafdfc57bebfeba7da8264595bf531cf4d8db1c22940116')
 _dir="Ommata-$pkgver"
 
 prepare() {
@@ -51,7 +54,7 @@ prepare() {
 build() {
   cd "$_dir"
   FFMPEG_SOURCE="$srcdir/ffmpeg-$_ffmpeg" DAV1D_SOURCE="$srcdir/dav1d-$_dav1d" \
-    ./scripts/build-ffmpeg.sh
+    NVCODEC_SOURCE="$srcdir/nv-codec-headers-n$_nvcodec" ./scripts/build-ffmpeg.sh
   cargo build --frozen --release
 }
 

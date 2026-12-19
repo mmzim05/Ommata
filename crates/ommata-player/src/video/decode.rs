@@ -87,9 +87,18 @@ pub(super) fn decode(
         .and_then(|codec| Some((VaDevice::open()?, codec)))
         .filter(|(device, _)| device.decodes(&video_stream.parameters()));
     let va_display = hardware.as_ref().map(|(device, _)| device.display());
+    // Where VA-API can't decode right, NVDEC does, and the frames are copied
+    // out of it.
+    let nvdec = (use_gpu && hardware.is_none() && nvdec::wanted(video_codec.id()))
+        .then(|| nvdec::decoder(video_codec.id()))
+        .flatten()
+        .and_then(|codec| Some((NvdecDevice::open()?, codec)));
     let mut video_decoder = if let Some((device, codec)) = &hardware {
         // The GPU decodes; extra CPU frame threads would only add latency.
         device.attach(&mut video_codec, EXTRA_SURFACES);
+        video_codec.decoder().open_as(*codec)?.video()?
+    } else if let Some((device, codec)) = &nvdec {
+        device.attach(&mut video_codec);
         video_codec.decoder().open_as(*codec)?.video()?
     } else {
         video_codec.set_threading(ff::codec::threading::Config {
@@ -404,6 +413,12 @@ pub(super) fn decode(
             };
             let pts = timestamp as f64 * video_time_base - start_offset;
             last_decoded = last_decoded.max(pts);
+            if nvdec::is_hardware(&video_frame) {
+                if !hwaccel::download(&video_frame, &mut downloaded) {
+                    continue;
+                }
+                std::mem::swap(&mut video_frame, &mut downloaded);
+            }
             let target = shared.target.load(Relaxed);
             let (width, height) = scaled_size(video_frame.width(), video_frame.height(), target);
             // Surfaces go to the UI as they are, unless the GPU path failed:
@@ -414,7 +429,7 @@ pub(super) fn decode(
                 // The decoder exports film grain instead of applying it;
                 // add it to the copy in system memory.
                 let grain = Grain::of(&video_frame);
-                if !vaapi::download(&video_frame, &mut downloaded) {
+                if !hwaccel::download(&video_frame, &mut downloaded) {
                     continue;
                 }
                 std::mem::swap(&mut video_frame, &mut downloaded);

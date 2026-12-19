@@ -9,6 +9,12 @@ the new version.
 
 ## [Unreleased]
 
+### Fixed
+
+- VC-1 videos no longer play all green on NVIDIA: the NVIDIA VA-API driver returns blank
+  surfaces for VC-1, so those streams decode on the GPU through NVDEC instead (#56). The
+  FFmpeg build now needs the nv-codec-headers, which `scripts/build-ffmpeg.sh` fetches.
+
 ## [0.6.3] - 2026-12-12
 
 ### Fixed

@@ -7,14 +7,21 @@ set -euo pipefail
 # dynamically: pacman -S libva x264 x265 svt-av1. x264 and x265 make this
 # FFmpeg build GPL.
 #
+# NVIDIA's NVDEC decodes the streams that the NVIDIA VA-API driver gets
+# wrong (VC-1). FFmpeg loads the driver's libcuda and libnvcuvid at runtime,
+# so the build needs only the nv-codec-headers, which are headers.
+#
 # The sources are pinned release tarballs, downloaded and checked here. A
 # package build that has unpacked them already (PKGBUILD sources) passes
-# their directories in FFMPEG_SOURCE and DAV1D_SOURCE and builds offline.
+# their directories in FFMPEG_SOURCE, DAV1D_SOURCE and NVCODEC_SOURCE and
+# builds offline.
 
 readonly VERSION="9.0.2"
 readonly SHA256="8c3850283eb25fa026482078a04051e0be17347b09ef81a0849bec15a96e002e"
 readonly DAV1D_VERSION="1.5.4"
 readonly DAV1D_SHA256="686616b7c69eb88d44459391ab25cac13b6647a3b288835c5784e71c1514a5c5"
+readonly NVCODEC_VERSION="13.0.19.0"
+readonly NVCODEC_SHA256="86d15d1a7c0ac73a0eafdfc57bebfeba7da8264595bf531cf4d8db1c22940116"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 readonly ROOT
 readonly PREFIX="$ROOT/target/ffmpeg"
@@ -49,7 +56,7 @@ readonly PARSERS=(h264 hevc vp8 vp9 av1 mpeg4video mpegvideo mjpeg vc1 aac
 # GPU decoding through VA-API. libva is linked dynamically: it loads the GPU
 # vendor's driver at runtime, and ommata falls back to the CPU without one.
 readonly HWACCELS=(h264_vaapi hevc_vaapi vp8_vaapi vp9_vaapi av1_vaapi
-  mpeg2_vaapi mpeg4_vaapi vc1_vaapi wmv3_vaapi)
+  mpeg2_vaapi mpeg4_vaapi vc1_vaapi wmv3_vaapi vc1_nvdec wmv3_nvdec)
 
 join() {
   local IFS=,
@@ -67,11 +74,12 @@ check_tools() {
 }
 
 # Print the source directory of a pinned tarball: `given` if set, else
-# `url` downloaded into target/, checked against `sha256` and unpacked.
+# `url` downloaded into target/, checked against `sha256` and unpacked to
+# `name` (the directory the tarball holds).
 fetch() {
-  local given="$1" url="$2" sha256="$3"
+  local given="$1" url="$2" sha256="$3" name="$4"
   local archive="$ROOT/target/${url##*/}"
-  local dir="${archive%.tar.xz}"
+  local dir="$ROOT/target/$name"
   if [[ -n "$given" ]]; then
     echo "$given"
     return
@@ -86,7 +94,7 @@ fetch() {
       echo "Error: checksum mismatch for $archive" >&2
       exit 1
     fi
-    tar -xJf "$archive" -C "$ROOT/target"
+    tar -xf "$archive" -C "$ROOT/target"
   fi
   echo "$dir"
 }
@@ -100,17 +108,30 @@ build_dav1d() {
   check_tools
   dav1d_src="$(fetch "${DAV1D_SOURCE:-}" \
     "https://downloads.videolan.org/pub/videolan/dav1d/$DAV1D_VERSION/dav1d-$DAV1D_VERSION.tar.xz" \
-    "$DAV1D_SHA256")"
+    "$DAV1D_SHA256" "dav1d-$DAV1D_VERSION")"
   meson setup "$dav1d_src/build" "$dav1d_src" --buildtype=release \
     --default-library=static --prefix="$PREFIX" --libdir=lib \
     -Denable_tools=false -Denable_tests=false -Denable_examples=false
   ninja -C "$dav1d_src/build" install
 }
 
+# nv-codec-headers: the headers and ffnvcodec.pc FFmpeg's NVDEC support needs.
+build_nvcodec() {
+  local nvcodec_src
+  if [[ -f "$PREFIX/lib/pkgconfig/ffnvcodec.pc" ]]; then
+    return
+  fi
+  nvcodec_src="$(fetch "${NVCODEC_SOURCE:-}" \
+    "https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/n$NVCODEC_VERSION.tar.gz" \
+    "$NVCODEC_SHA256" "nv-codec-headers-n$NVCODEC_VERSION")"
+  make -C "$nvcodec_src" PREFIX="$PREFIX" LIBDIR=lib install
+}
+
 build_ffmpeg() {
   local asm=() src
   src="$(fetch "${FFMPEG_SOURCE:-}" \
-    "https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz" "$SHA256")"
+    "https://ffmpeg.org/releases/ffmpeg-$VERSION.tar.xz" "$SHA256" \
+    "ffmpeg-$VERSION")"
   if ! command -v nasm > /dev/null; then
     echo "warning: nasm not found, building without SIMD" \
       "(much slower decoding)" >&2
@@ -130,7 +151,7 @@ build_ffmpeg() {
     --enable-muxer="$(join "${MUXERS[@]}")" \
     --enable-decoder="$(join "${DECODERS[@]}")" \
     --enable-parser="$(join "${PARSERS[@]}")" \
-    --enable-vaapi --enable-hwaccel="$(join "${HWACCELS[@]}")" \
+    --enable-vaapi --enable-ffnvcodec --enable-nvdec --enable-hwaccel="$(join "${HWACCELS[@]}")" \
     --enable-bsfs \
     --enable-swscale --enable-swresample \
     "${asm[@]}"
@@ -144,6 +165,7 @@ main() {
     exit 0
   fi
   build_dav1d
+  build_nvcodec
   build_ffmpeg
   # Rust bundles the static libraries into ffmpeg-sys-next's rlib, so a
   # rebuilt FFmpeg only reaches the binary once that crate is rebuilt.

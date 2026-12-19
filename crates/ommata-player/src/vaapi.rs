@@ -3,8 +3,10 @@
 //! needs a window or a graphics API.
 
 use crate::grain::Grain;
+use crate::hwaccel;
+use crate::nvdec;
 use ffmpeg_next as ff;
-use std::ffi::c_void;
+use std::ffi::{CStr, c_char, c_void};
 
 /// Handle of the VA-API display a surface belongs to.
 #[derive(Clone, Copy)]
@@ -14,6 +16,19 @@ pub struct VaDisplay(*mut c_void);
 unsafe impl Send for VaDisplay {}
 
 impl VaDisplay {
+    /// Whether the display is served by the NVIDIA driver, which runs on
+    /// NVDEC.
+    fn is_nvdec_driver(self) -> bool {
+        // SAFETY: libva returns a static string, or null before it is set up.
+        unsafe {
+            let vendor = vaQueryVendorString(self.0);
+            !vendor.is_null()
+                && CStr::from_ptr(vendor)
+                    .to_string_lossy()
+                    .contains(NVDEC_VENDOR)
+        }
+    }
+
     /// Whether the driver decodes the VAProfile `profile`; a profile the
     /// GPU only encodes has no VLD (decode) entry point.
     pub fn can_decode(self, profile: i32) -> bool {
@@ -31,6 +46,8 @@ impl VaDisplay {
 }
 
 const VA_STATUS_SUCCESS: i32 = 0;
+/// What the NVIDIA VA-API driver (libva-nvidia-driver) calls itself.
+const NVDEC_VENDOR: &str = "NVDEC";
 const VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2: u32 = 0x4000_0000;
 const VA_EXPORT_SURFACE_READ_ONLY: u32 = 0x0001;
 const VA_EXPORT_SURFACE_SEPARATE_LAYERS: u32 = 0x0004;
@@ -71,6 +88,7 @@ pub struct DrmDescriptor {
 
 #[link(name = "va")]
 unsafe extern "C" {
+    fn vaQueryVendorString(display: *mut c_void) -> *const c_char;
     fn vaSyncSurface(display: *mut c_void, surface: u32) -> i32;
     fn vaMaxNumEntrypoints(display: *mut c_void) -> i32;
     fn vaQueryConfigEntrypoints(
@@ -91,33 +109,7 @@ unsafe extern "C" {
 /// FFmpeg's decoder for `codec` that can decode on a VA-API device. For AV1
 /// this is FFmpeg's own decoder, not the default libdav1d.
 pub fn decoder(codec: ff::codec::Id) -> Option<ff::Codec> {
-    const HW_DEVICE_CTX: i32 = 0x01;
-    let mut state = std::ptr::null_mut();
-    // SAFETY: walks FFmpeg's static codec list and their static configs.
-    unsafe {
-        loop {
-            let candidate = ff::ffi::av_codec_iterate(&mut state);
-            if candidate.is_null() {
-                return None;
-            }
-            if ff::ffi::av_codec_is_decoder(candidate) == 0 || (*candidate).id != codec.into() {
-                continue;
-            }
-            let mut index = 0;
-            loop {
-                let config = ff::ffi::avcodec_get_hw_config(candidate, index);
-                if config.is_null() {
-                    break;
-                }
-                if (*config).device_type == ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI
-                    && (*config).methods & HW_DEVICE_CTX != 0
-                {
-                    return Some(ff::Codec::wrap(candidate));
-                }
-                index += 1;
-            }
-        }
-    }
+    hwaccel::decoder(codec, ff::ffi::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI)
 }
 
 /// The VA-API device a decoder renders into.
@@ -144,13 +136,18 @@ impl VaDevice {
         (status >= 0 && !device.is_null()).then_some(Self(device))
     }
 
-    /// Whether this GPU can decode the stream of `parameters`. Only AV1 is
-    /// checked: FFmpeg's AV1 decoder has no CPU fallback, while the other
-    /// decoders fall back on their own when the GPU lacks a profile.
+    /// Whether this GPU decodes the stream of `parameters` correctly. AV1 is
+    /// checked against the driver's profiles: FFmpeg's AV1 decoder has no CPU
+    /// fallback, while the other decoders fall back on their own when the GPU
+    /// lacks a profile. The NVIDIA driver is a profile-less case: it lists
+    /// VC-1 but returns blank surfaces for it (`nvdec` decodes that instead).
     pub fn decodes(&self, parameters: &ff::codec::Parameters) -> bool {
         const VA_PROFILE_AV1_PROFILE0: i32 = 32;
         const VA_PROFILE_AV1_PROFILE1: i32 = 33;
         const AV_PROFILE_AV1_HIGH: i32 = 1;
+        if nvdec::wanted(parameters.id()) {
+            return !self.display().is_nvdec_driver();
+        }
         if parameters.id() != ff::codec::Id::AV1 {
             return true;
         }
@@ -171,7 +168,8 @@ impl VaDevice {
         unsafe {
             let context = decoder.as_mut_ptr();
             (*context).hw_device_ctx = ff::ffi::av_buffer_ref(self.0);
-            (*context).get_format = Some(prefer_vaapi);
+            (*context).get_format =
+                Some(hwaccel::prefer::<{ ff::ffi::AVPixelFormat::AV_PIX_FMT_VAAPI as i32 }>);
             (*context).extra_hw_frames = surfaces;
             // Film grain comes back as parameters for the shader instead of
             // being left to the driver, which may not apply it (grain.rs).
@@ -197,42 +195,9 @@ impl Drop for VaDevice {
     }
 }
 
-/// Pick the VA-API surface format when the decoder offers it for this
-/// stream, else its first (software) format.
-unsafe extern "C" fn prefer_vaapi(
-    _context: *mut ff::ffi::AVCodecContext,
-    formats: *const ff::ffi::AVPixelFormat,
-) -> ff::ffi::AVPixelFormat {
-    let mut index = 0;
-    // SAFETY: FFmpeg passes a list terminated by AV_PIX_FMT_NONE.
-    unsafe {
-        loop {
-            let format = *formats.add(index);
-            if format == ff::ffi::AVPixelFormat::AV_PIX_FMT_NONE {
-                return *formats;
-            }
-            if format == ff::ffi::AVPixelFormat::AV_PIX_FMT_VAAPI {
-                return format;
-            }
-            index += 1;
-        }
-    }
-}
-
 /// Whether `frame` lives in a VA-API surface.
 pub fn is_hardware(frame: &ff::frame::Video) -> bool {
-    // SAFETY: plain field read on a valid frame.
-    unsafe { (*frame.as_ptr()).format == ff::ffi::AVPixelFormat::AV_PIX_FMT_VAAPI as i32 }
-}
-
-/// Copy a VA-API frame into system memory (the fallback when the GPU path
-/// fails). Returns false on failure.
-pub fn download(hardware: &ff::frame::Video, software: &mut ff::frame::Video) -> bool {
-    // SAFETY: both frames are valid; FFmpeg allocates the software frame.
-    unsafe {
-        ff::ffi::av_frame_unref(software.as_mut_ptr());
-        ff::ffi::av_hwframe_transfer_data(software.as_mut_ptr(), hardware.as_ptr(), 0) >= 0
-    }
+    hwaccel::is_format(frame, ff::ffi::AVPixelFormat::AV_PIX_FMT_VAAPI)
 }
 
 /// A decoded frame in a VA-API surface, to be drawn at `width`×`height`.

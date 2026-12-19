@@ -3,6 +3,8 @@
 //! its queues are full, so a paused video costs no CPU.
 
 use crate::grain::Grain;
+use crate::hwaccel;
+use crate::nvdec::{self, NvdecDevice};
 use crate::subtitle::{StreamDecoder, Subtitles};
 use crate::vaapi::{self, VaDevice, VaFrame};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
