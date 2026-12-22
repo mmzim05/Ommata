@@ -194,11 +194,16 @@ impl App {
             self.notify(ctx, "A slideshow needs at least two photos or videos");
             return;
         }
-        self.crop = None;
-        self.markup.on = false;
+        self.only(Mode::Slideshow);
         let order = self.settings.slideshow_order;
         self.slideshow.start(&self.folder.files, &current, order);
-        self.notify(ctx, "Slideshow started: Esc or F5 stops it");
+        self.zoom = None;
+        self.pan = Vec2::ZERO;
+        self.change = None;
+        // Fullscreen for the show; the window goes back as it was after.
+        let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+        self.slideshow_fullscreen = Some(fullscreen);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
         // The next file loads while this one shows.
         self.start_loads(ctx);
     }
@@ -219,6 +224,12 @@ impl App {
     /// the shown video has ended.
     pub(super) fn drive_slideshow(&mut self, ctx: &egui::Context) {
         if !self.slideshow.on {
+            self.change = None;
+            if let Some(was_fullscreen) = self.slideshow_fullscreen.take()
+                && !was_fullscreen
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
             return;
         }
         let Some(path) = self.current().cloned() else {
@@ -266,6 +277,110 @@ impl App {
         if let Some(index) = self.folder.files.iter().position(|file| *file == next) {
             self.folder.last_step = 1;
             self.go(ctx, index);
+            self.begin_change(ctx);
+        }
+    }
+
+    /// Start the transition from the file just left, which `go` put in
+    /// `held`, to the one now open.
+    fn begin_change(&mut self, ctx: &egui::Context) {
+        let effect = match self.settings.slideshow_transition {
+            Transition::Random => {
+                if self.slideshow.random(2) == 0 {
+                    Transition::Fade
+                } else {
+                    Transition::Slide
+                }
+            }
+            other => other,
+        };
+        if effect == Transition::Cut {
+            return;
+        }
+        if let Some(from) = self.held.take() {
+            let asked = ctx.input(|input| input.time);
+            self.change = Some(Change {
+                from,
+                effect,
+                started: None,
+                asked,
+            });
+        }
+    }
+
+    /// The canvas of a slideshow: the picture, with the change from the last
+    /// file drawn over it while one is under way.
+    pub(super) fn slideshow_canvas(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let Some(mut change) = self.change.take() else {
+            self.canvas(ui, rect);
+            return;
+        };
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|input| input.time);
+        // The canvas loads and decodes as ever, but unseen: the change draws
+        // what it made.
+        ui.scope_builder(egui::UiBuilder::new().invisible(), |ui| {
+            self.canvas(ui, rect);
+        });
+        let incoming = self
+            .drawn
+            .as_ref()
+            .filter(|drawn| self.current().is_some_and(|current| *current == drawn.path));
+        let painter = ui.painter().with_clip_rect(rect);
+        let Some(incoming) = incoming else {
+            // Not ready yet: the file left stays up. A file that never comes
+            // (it failed) ends the wait, and the canvas shows why.
+            if now - change.asked > 2.0 {
+                return;
+            }
+            painter.add(change.from.shape.clone());
+            ctx.request_repaint();
+            self.change = Some(change);
+            return;
+        };
+        let started = *change.started.get_or_insert(now);
+        let seconds = f64::from(self.settings.slideshow_transition_seconds);
+        let progress = ((now - started) / seconds).clamp(0.0, 1.0) as f32;
+        let eased = progress * progress * (3.0 - 2.0 * progress);
+        let width = rect.width();
+        let (mut out, mut coming) = (change.from.shape.clone(), incoming.shape.clone());
+        match change.effect {
+            Transition::Slide => {
+                out.translate(vec2(-width * eased, 0.0));
+                coming.translate(vec2(width * (1.0 - eased), 0.0));
+                painter.add(out);
+                painter.add(coming);
+            }
+            _ => {
+                for (shape, opacity) in [(out, 1.0 - eased), (coming, eased)] {
+                    let mut layer = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                    layer.set_opacity(opacity);
+                    layer.painter().with_clip_rect(rect).add(shape);
+                }
+            }
+        }
+        if progress < 1.0 {
+            ctx.request_repaint();
+            self.change = Some(change);
+        }
+    }
+
+    /// The slideshow's one control: an exit button, top right, that hides
+    /// with the cursor.
+    pub(super) fn slideshow_exit(&mut self, ctx: &egui::Context, opacity: f32) {
+        let palette = self.theme.palette;
+        let mut stop = false;
+        egui::Area::new(Id::unique("slideshow exit"))
+            .anchor(Align2::RIGHT_TOP, vec2(-16.0, 16.0))
+            .show(ctx, |ui| {
+                ui.set_opacity(opacity);
+                bar_frame(&palette).show(ui, |ui| {
+                    let tip = self.tip("Exit the slideshow", Action::Slideshow);
+                    stop = icon_button(ui, Icon::ExitFullscreen, false, None, &tip).clicked();
+                });
+            });
+        if stop {
+            self.slideshow.stop();
         }
     }
 }
