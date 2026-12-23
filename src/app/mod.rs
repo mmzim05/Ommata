@@ -345,6 +345,9 @@ pub struct App {
     edit_bar: bool,
     /// The edit bar's height when last drawn: the tag bar sits below it.
     edit_bar_height: f32,
+    /// Widths of the edit bar's two rows while drawing: the tools and the
+    /// options of the tool in use.
+    annotation_widths: (f32, f32),
     /// Put the cursor in the tag bar's field on the next frame.
     focus_tag_input: bool,
     /// The top bar is too wide for the window, so its controls take a
@@ -489,6 +492,7 @@ impl App {
             tag_bar: false,
             edit_bar: false,
             edit_bar_height: 42.0,
+            annotation_widths: (0.0, 0.0),
             focus_tag_input: false,
             top_bar_wrap: false,
             top_bar_widths: (0.0, 0.0),

@@ -77,7 +77,7 @@ up.
 ### Annotate
 
 The pen button in a photo's edit tools opens the annotation tools: a pencil, a highlighter,
-lines and arrows (with an arrow, open arrow or dot at either end), shapes (rectangle,
+lines (plain, or with an arrow, open arrow or dot at either end), shapes (rectangle,
 ellipse, triangle, diamond; outlined, or filled too) and two erasers, one that removes a
 whole mark with a click and one that rubs out part of it. Pick a colour, width and
 opacity; lines and outlines can be solid, dashed or dotted. Hold `Shift` to snap a line to

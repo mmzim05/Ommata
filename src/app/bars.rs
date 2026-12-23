@@ -99,9 +99,9 @@ impl App {
 
     /// The edit bar, just under the top bar at `top`: the tools that change
     /// the current file (rotate, flip, crop and annotate for a photo, rotate
-    /// and trim for a video, trim for audio). While drawing, the annotate
-    /// button stays and the annotation tools flow on after it and wrap, so no
-    /// part of the bar stands empty.
+    /// and trim for a video, trim for audio). While drawing, it has two centred
+    /// rows: the annotate button and the tools, which stay in place whatever
+    /// the tool, and the options of the tool in use.
     pub(super) fn edit_bar(&mut self, ctx: &egui::Context, top: f32, opacity: f32) {
         if self.edit_bar_extent() == 0.0 {
             return;
@@ -109,37 +109,37 @@ impl App {
         let palette = self.theme.palette;
         let kind = self.current_kind();
         // Items wrap inside the window instead of running off it.
-        let window = ctx.content_rect().width();
-        let room = window - 2.0 * BAR_MARGIN - 40.0;
-        let drawing_room = room.min(markup::Markup::bar_width(self.settings.tool_labels));
-        // The options differ in width from tool to tool. Centred, the bar would
-        // move its tools with every pick, so its left edge stays where the
-        // widest bar would start.
-        let (align, left) = if self.annotating() {
-            let left = (window - drawing_room) / 2.0 - BAR_MARGIN;
-            (Align2::LEFT_TOP, left)
-        } else {
-            (Align2::CENTER_TOP, 0.0)
-        };
+        let room = ctx.content_rect().width() - 2.0 * BAR_MARGIN - 40.0;
+        // Both rows are centred on last frame's widths, as in the top bar.
+        let last = self.annotation_widths;
+        let widest = last.0.max(last.1);
+        let mut widths = last;
         let shown = egui::Area::new(Id::unique("edit bar"))
-            .anchor(align, vec2(left, top + 6.0))
+            .anchor(Align2::CENTER_TOP, vec2(0.0, top + 6.0))
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);
                 bar_frame(&palette).show(ui, |ui| {
+                    ui.set_max_width(room);
                     if self.annotating() {
-                        ui.set_max_width(drawing_room);
                         markup::themed(ui);
-                        ui.horizontal_wrapped(|ui| {
+                        widths.0 = padded_row(ui, (widest - last.0) / 2.0, room, |ui| {
                             self.edit_icons(ctx, ui, kind);
                             ui.separator();
-                            self.annotation_bar(ui);
+                            self.annotation_tools(ui);
+                        });
+                        widths.1 = padded_row(ui, (widest - last.1) / 2.0, room, |ui| {
+                            self.markup.options(ui, self.settings.tool_labels);
                         });
                     } else {
-                        ui.set_max_width(room);
                         ui.horizontal(|ui| self.edit_icons(ctx, ui, kind));
                     }
                 });
             });
+        // Redo a frame laid out for other widths, or it would show off-centre.
+        if (widths.0 - last.0).abs() > 0.5 || (widths.1 - last.1).abs() > 0.5 {
+            self.annotation_widths = widths;
+            ctx.request_discard("annotation bar layout");
+        }
         self.edit_bar_height = shown.response.rect.height();
     }
 
@@ -156,7 +156,7 @@ impl App {
                     self.run_edit(action);
                 }
                 if self.can_annotate() {
-                    let tip = "Annotate: draw, write arrows and shapes";
+                    let tip = "Annotate: draw, add lines and shapes";
                     let label = self.settings.tool_labels.then_some("Annotate");
                     if label_button(ui, Icon::Markup, label, annotating, tip).clicked() {
                         self.toggle_markup();
@@ -725,4 +725,18 @@ impl App {
             _ => {}
         }
     }
+}
+
+/// A row `pad` from the left whose items wrap within `room`; its width without
+/// the pad.
+fn padded_row(ui: &mut egui::Ui, pad: f32, room: f32, add: impl FnOnce(&mut egui::Ui)) -> f32 {
+    ui.horizontal(|ui| {
+        ui.add_space(pad);
+        let row = ui.scope(|ui| {
+            ui.set_max_width(room);
+            ui.horizontal_wrapped(add).response.rect.width()
+        });
+        row.inner
+    })
+    .inner
 }

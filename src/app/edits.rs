@@ -50,8 +50,8 @@ impl App {
         }
     }
 
-    /// The annotation tools, under the edit tools.
-    pub(super) fn annotation_bar(&mut self, ui: &mut egui::Ui) {
+    /// The annotation tools, after the annotate button.
+    pub(super) fn annotation_tools(&mut self, ui: &mut egui::Ui) {
         let Some(path) = self.current().cloned() else {
             return;
         };
@@ -60,7 +60,7 @@ impl App {
         let can_redo = layer.is_some_and(Layer::can_redo);
         if let Some(command) = self
             .markup
-            .bar(ui, can_undo, can_redo, self.settings.tool_labels)
+            .tools(ui, can_undo, can_redo, self.settings.tool_labels)
         {
             self.step_annotations(ui.ctx(), command);
         }
