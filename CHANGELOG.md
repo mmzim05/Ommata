@@ -11,6 +11,7 @@ the new version.
 
 ### Fixed
 
+- Seek bar thumbnails no longer show a frame of the video opened before (#61).
 - 10-bit video no longer has a slight green cast: its colours are converted with constants for
   its own bit depth instead of the 8-bit ones (#57).
 - VC-1 videos no longer play all green on NVIDIA: the NVIDIA VA-API driver returns blank

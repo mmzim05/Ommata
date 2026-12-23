@@ -62,7 +62,7 @@ pub struct VideoView {
     cpu_texture: Option<TextureHandle>,
     /// What the screen shows: `cpu_texture` or the GPU screen texture.
     shown: Option<TextureId>,
-    previews: HashMap<i64, TextureHandle>,
+    previews: HashMap<(u64, i64), TextureHandle>,
 }
 
 impl VideoView {
@@ -91,11 +91,11 @@ impl VideoView {
         player: &mut Player,
         time: f64,
     ) -> Option<(TextureId, Vec2)> {
-        let Thumb { key, image } = player.preview_at(time, &waker(ctx))?;
+        let Thumb { source, key, image } = player.preview_at(time, &waker(ctx))?;
         if self.previews.len() >= PREVIEW_TEXTURES {
             self.previews.clear();
         }
-        let texture = self.previews.entry(key).or_insert_with(|| {
+        let texture = self.previews.entry((source, key)).or_insert_with(|| {
             let image = color_image(Arc::unwrap_or_clone(image));
             ctx.load_texture("preview", image, TextureOptions::LINEAR)
         });

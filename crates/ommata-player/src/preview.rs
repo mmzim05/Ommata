@@ -9,6 +9,7 @@ use ommata_core::lock;
 use ommata_core::waker::Waker;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -20,16 +21,22 @@ type Request = Arc<(Mutex<Option<f64>>, Condvar)>;
 /// Requested time, keyframe time and the keyframe's thumbnail.
 type Thumbnail = (f64, f64, Arc<Bitmap>);
 
-/// A thumbnail and the keyframe time (in ms) it shows: the key to cache
-/// anything made from it.
+/// Hands each `Preview` its own `Thumb::source`.
+static SOURCES: AtomicU64 = AtomicU64::new(0);
+
+/// A thumbnail, the keyframe time (in ms) it shows and the preview it came
+/// from: together the key to cache anything made from it, as two videos can
+/// have a keyframe at the same time.
 #[derive(Clone)]
 pub struct Thumb {
+    pub source: u64,
     pub key: i64,
     pub image: Arc<Bitmap>,
 }
 
 /// Hover thumbnails for one video, decoded on a background thread.
 pub struct Preview {
+    source: u64,
     request: Request,
     receiver: Receiver<Thumbnail>,
     /// Keyframe time in ms to thumbnail.
@@ -57,6 +64,7 @@ impl Preview {
             .inspect_err(|error| eprintln!("ommata: preview thread: {error}"))
             .ok();
         Self {
+            source: SOURCES.fetch_add(1, Relaxed),
             request,
             receiver,
             cache: HashMap::new(),
@@ -91,7 +99,11 @@ impl Preview {
         }
         self.shown.and_then(|key| {
             let image = self.cache.get(&key)?.clone();
-            Some(Thumb { key, image })
+            Some(Thumb {
+                source: self.source,
+                key,
+                image,
+            })
         })
     }
 
