@@ -41,7 +41,8 @@ thumbnails, and hands finished frames to a `Screen` (a trait defined in
 - `grain`: AV1 film grain parameters.
 - `subtitle`, `waveform`, `preview`: the other streams.
 - `pair`: two players on one clock, with an offset between them, for compare mode.
-- `sync`: finds that offset from the sound or the pictures of the two files.
+- `sync`: finds that offset from the sound or the pictures of the two files, after a look at
+  samples of both that rules out what can't match.
 
 May depend on: `ommata-core`, FFmpeg, `cpal`, `cross_correlate`, `emath`. Must not depend on egui or wgpu.
 

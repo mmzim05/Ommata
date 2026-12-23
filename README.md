@@ -105,7 +105,8 @@ drag to zoom and move both together; the link button lets each go its own way.
 Two videos play at the same time from one player bar, each from its own start. **Right video
 starts** shifts the right one against the left: drag the number, click it to type seconds, or
 step by a frame with `−` and `+`. **Auto sync** finds the shift itself from the sound of both
-videos, or from how their pictures change when the sound doesn't match. The speaker button
+videos, or from how their pictures change when the sound doesn't match. It looks at a few short samples first, so it says within seconds when two videos
+have nothing in common; the shift then stays as it was. **Stop syncing** ends a search. The speaker button
 beside a file's name picks which video you hear. `Esc` or `F6` goes back to the open file.
 
 `←` `→` move the side under the pointer to the next file of its folder, and `Ctrl+←`

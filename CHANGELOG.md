@@ -15,7 +15,8 @@ the new version.
   drop two files on the window (X11 only), or run `ommata --compare LEFT RIGHT`. Both
   pictures zoom and move together, or each on its own. Two videos play on one clock, both from their own
   start; shift the right one by frames or seconds, or let **Auto sync** line them up by
-  their sound, or by their picture when the sound doesn't match (#60).
+  their sound, or by their picture when the sound doesn't match (#60). When it can't, it says
+  why: no sound, nothing in common, or a match too weak to trust (#66).
 - In a comparison, the arrow keys move the side under the pointer to its next file, and
   `Ctrl` with them moves both sides; a setting swaps the two (#60).
 - Opening a file from the file manager or a terminal while Ommata runs shows it in the

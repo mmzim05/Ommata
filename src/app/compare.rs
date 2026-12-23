@@ -4,7 +4,7 @@
 
 use super::*;
 use ommata_player::pair::{Pair, Side};
-use ommata_player::sync::{AutoSync, Basis, Match};
+use ommata_player::sync::{AutoSync, Basis, Found, Miss, NoMatch};
 
 /// The furthest a picture zooms in, in points for each of its pixels.
 const MAX_SCALE: f32 = 50.0;
@@ -190,9 +190,10 @@ impl Compare {
 }
 
 /// What to tell about the end of a search for the offset.
-fn sync_message(found: Option<Match>) -> String {
-    let Some(found) = found else {
-        return "No match in the sound or the picture: the offset stays".into();
+fn sync_message(found: Found) -> String {
+    let found = match found {
+        Ok(found) => found,
+        Err(reason) => return format!("{}. The offset stays as it was.", no_match(reason)),
     };
     let by = match found.basis {
         Basis::Audio => "sound",
@@ -205,6 +206,33 @@ fn sync_message(found: Option<Match>) -> String {
     };
     let seconds = found.offset.abs();
     format!("Synced by {by}: the right video starts {seconds:.2} s {when}")
+}
+
+fn no_match(reason: NoMatch) -> String {
+    let side = |side| match side {
+        Side::Left => "left",
+        Side::Right => "right",
+    };
+    match reason {
+        NoMatch::TooShort => "Can't sync: a video is too short".into(),
+        NoMatch::Failed => "Auto sync failed".into(),
+        NoMatch::Missed { sound, picture } => {
+            if [sound, picture].contains(&Miss::Unsure) {
+                return "Not synced: a possible match is too weak to trust".into();
+            }
+            let sound = match sound {
+                Miss::Nothing(which) => format!("the {} video has no sound", side(which)),
+                _ => "the sounds don't match".into(),
+            };
+            let picture = match picture {
+                Miss::Nothing(which) => {
+                    format!("the {} video has no moving picture", side(which))
+                }
+                _ => "the pictures don't match".into(),
+            };
+            format!("Can't sync: {sound}, and {picture}")
+        }
+    }
 }
 
 impl App {
@@ -415,7 +443,7 @@ impl App {
         let found = videos.sync.as_ref().and_then(AutoSync::poll);
         if let Some(found) = found {
             videos.sync = None;
-            if let Some(found) = found {
+            if let Ok(found) = found {
                 videos.pair.set_offset(found.offset);
             }
         }
