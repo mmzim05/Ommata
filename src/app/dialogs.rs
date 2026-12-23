@@ -324,6 +324,10 @@ impl App {
             self.notify(ctx, "Save or revert your edits first");
             return;
         }
+        // Else the new version would hand its file to this one and exit.
+        if let Some(instance) = self.instance.take() {
+            instance.release();
+        }
         match update::restart(self.current().map(PathBuf::as_path)) {
             Ok(()) => {
                 self.quitting = true;

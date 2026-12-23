@@ -76,8 +76,9 @@ May depend on: `ommata-core`, egui. Must not depend on the player or the rendere
 
 `src/app/` wires the crates together: `mod.rs` holds the state and the update loop,
 and one module each for the file listing, saving, editing, input, the canvas, compare mode, the
-bars, the dialogs, the timeline and the settings pages. `desktop`, `media` and
-`update` handle the desktop environment, media keys and self-update.
+bars, the dialogs, the timeline and the settings pages. `desktop`, `media`,
+`instance` and `update` handle the desktop environment, media keys, handing files to a
+running Ommata and self-update.
 
 ## Threads
 

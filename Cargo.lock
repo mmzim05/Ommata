@@ -3168,6 +3168,7 @@ dependencies = [
  "souvlaki",
  "trash",
  "wgpu",
+ "zbus",
 ]
 
 [[package]]

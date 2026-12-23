@@ -1,5 +1,6 @@
 mod app;
 mod desktop;
+mod instance;
 mod media;
 mod update;
 
@@ -22,12 +23,17 @@ fn main() -> eframe::Result {
         eprintln!("usage: ommata --compare LEFT RIGHT");
         std::process::exit(2);
     }
-    let files = &args[usize::from(compare)..];
-    let start_path = files.first().map(std::path::PathBuf::from);
-    let compare_path = files
-        .get(1)
-        .filter(|_| compare)
-        .map(std::path::PathBuf::from);
+    let files: Vec<std::path::PathBuf> = args[usize::from(compare)..]
+        .iter()
+        .take(if compare { 2 } else { 1 })
+        .map(std::path::PathBuf::from)
+        .collect();
+    let instance = match instance::claim(&files) {
+        instance::Claim::First(instance) => instance,
+        instance::Claim::HandedOver => return Ok(()),
+    };
+    let mut files = files.into_iter();
+    let (start_path, compare_path) = (files.next(), files.next());
     if let Err(error) = ffmpeg_next::init() {
         eprintln!("ommata: ffmpeg init failed: {error}");
     }
@@ -68,7 +74,11 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "ommata",
         options,
-        Box::new(move |creation| Ok(Box::new(app::App::new(creation, loader, start)))),
+        Box::new(move |creation| {
+            let mut app = app::App::new(creation, loader, start);
+            app.listen(&creation.egui_ctx, instance);
+            Ok(Box::new(app))
+        }),
     )
 }
 

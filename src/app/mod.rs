@@ -2,6 +2,7 @@
 //! Edits stay in memory per file until the user saves (overwrite in place) or
 //! saves a copy (`name-edit.ext`).
 
+use crate::instance::Instance;
 use crate::media::{self, MediaKeys};
 use crate::update::{self, Updater};
 use eframe::egui::{
@@ -317,6 +318,8 @@ pub struct App {
     /// The file that was open before the current one, while a card offers to
     /// compare the two.
     compare_offer: Option<PathBuf>,
+    /// Files arrive here from ommatas started while this one runs.
+    instance: Option<Instance>,
     /// The offer was turned off until Ommata restarts.
     compare_offer_off: bool,
     /// The Open dialog while it is up: it runs on its own thread so the window
@@ -490,6 +493,7 @@ impl App {
             slideshow: Slideshow::default(),
             compare: None,
             compare_offer: None,
+            instance: None,
             compare_offer_off: false,
             open_choice: None,
             trims: HashMap::new(),
@@ -728,15 +732,10 @@ impl eframe::App for App {
                 .filter(|path| !path.as_os_str().is_empty())
                 .collect()
         });
-        match dropped.as_slice() {
-            // Two files dropped together are compared.
-            [path, other] => {
-                self.open_path(&ctx, path);
-                self.start_compare(&ctx, other);
-            }
-            [path, ..] => self.open_and_offer(&ctx, path),
-            [] => {}
+        if !dropped.is_empty() {
+            self.open_files(&ctx, &dropped);
         }
+        self.take_handed_files(&ctx);
         self.keys(&ctx);
 
         // Video clock and trim-range preview.

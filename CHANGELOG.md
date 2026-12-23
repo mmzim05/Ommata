@@ -18,7 +18,9 @@ the new version.
   their sound, or by their picture when the sound doesn't match (#60).
 - In a comparison, the arrow keys move the side under the pointer to its next file, and
   `Ctrl` with them moves both sides; a setting swaps the two (#60).
-- Opening another photo or video into the window offers to compare it with the one that was
+- Opening a file from the file manager or a terminal while Ommata runs shows it in the
+  window that is already open, instead of a second one (#60).
+- Opening another photo or video while Ommata runs offers to compare it with the one that was
   open. The offer can be turned off until Ommata restarts, or for good (#60).
 
 ### Fixed

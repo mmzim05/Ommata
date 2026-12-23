@@ -264,6 +264,39 @@ impl App {
         self.current().and_then(|path| library::kind(path))
     }
 
+    /// Take the files that later starts of ommata hand over.
+    pub fn listen(&mut self, ctx: &egui::Context, instance: Option<Instance>) {
+        if let Some(instance) = &instance {
+            instance.attach(ctx);
+        }
+        self.instance = instance;
+    }
+
+    /// Open what later starts of ommata handed over, and have the desktop
+    /// point out the window: it may be on another workspace.
+    pub(super) fn take_handed_files(&mut self, ctx: &egui::Context) {
+        let requests = self.instance.as_ref().map(Instance::requests);
+        for files in requests.unwrap_or_default() {
+            self.open_files(ctx, &files);
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
+    }
+
+    /// Open files that came from outside the window: two are compared, one
+    /// may be with the file it replaces.
+    pub(super) fn open_files(&mut self, ctx: &egui::Context, files: &[PathBuf]) {
+        match files {
+            [path, other] => {
+                self.open_path(ctx, path);
+                self.start_compare(ctx, other);
+            }
+            [path, ..] => self.open_and_offer(ctx, path),
+            [] => {}
+        }
+    }
+
     pub(super) fn open_path(&mut self, ctx: &egui::Context, path: &Path) {
         let start = resolve_start(path, &self.loader);
         self.open_start(ctx, start);

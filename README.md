@@ -112,7 +112,7 @@ beside a file's name picks which video you hear. `Esc` or `F6` goes back to the 
 `Ctrl+→` move both sides at once; a setting swaps the two. Two videos then start over from
 their own beginnings.
 
-When you open another photo or video into the window, a card offers to compare it with the
+When you open another photo or video while Ommata runs, a card offers to compare it with the
 one that was open: the new one on the left, the earlier one on the right. Turn the offer off
 until Ommata restarts, or for good (Settings brings it back).
 
@@ -198,6 +198,8 @@ ommata photo.jpg              # open a file, with its folder ready to browse
 ommata ~/Pictures/trip        # open a folder
 ommata --compare a.mp4 b.mp4  # two photos or videos side by side
 ```
+
+While Ommata runs, a file opened this way shows in the window that is already open.
 
 Press `F1` (or `Alt+?`) for Help: a search of the keyboard shortcuts, your version and updates, and
 reporting a problem. Settings are behind the gear in the top bar, or on the start screen.
