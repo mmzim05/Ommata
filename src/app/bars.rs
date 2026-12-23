@@ -2,10 +2,6 @@
 
 use super::*;
 
-/// Width of the edit bar while the annotation tools are open (less in a narrow
-/// window).
-const ANNOTATION_BAR_WIDTH: f32 = 620.0;
-
 impl App {
     /// The top bar; returns its bottom edge, or `None` with no file open.
     pub(super) fn top_bar(&mut self, ctx: &egui::Context, opacity: f32) -> Option<f32> {
@@ -103,70 +99,80 @@ impl App {
 
     /// The edit bar, just under the top bar at `top`: the tools that change
     /// the current file (rotate, flip, crop and annotate for a photo, rotate
-    /// and trim for a video, trim for audio).
+    /// and trim for a video, trim for audio). While drawing, the annotate
+    /// button stays and the annotation tools flow on after it and wrap, so no
+    /// part of the bar stands empty.
     pub(super) fn edit_bar(&mut self, ctx: &egui::Context, top: f32, opacity: f32) {
         if self.edit_bar_extent() == 0.0 {
             return;
         }
         let palette = self.theme.palette;
         let kind = self.current_kind();
+        // Items wrap inside the window instead of running off it.
+        let window = ctx.content_rect().width();
+        let room = window - 2.0 * BAR_MARGIN - 40.0;
+        let drawing_room = room.min(markup::Markup::bar_width(self.settings.tool_labels));
+        // The options differ in width from tool to tool. Centred, the bar would
+        // move its tools with every pick, so its left edge stays where the
+        // widest bar would start.
+        let (align, left) = if self.annotating() {
+            let left = (window - drawing_room) / 2.0 - BAR_MARGIN;
+            (Align2::LEFT_TOP, left)
+        } else {
+            (Align2::CENTER_TOP, 0.0)
+        };
         let shown = egui::Area::new(Id::unique("edit bar"))
-            .anchor(Align2::CENTER_TOP, vec2(0.0, top + 6.0))
+            .anchor(align, vec2(left, top + 6.0))
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);
                 bar_frame(&palette).show(ui, |ui| {
-                    // Rows wrap inside the window instead of running off it.
-                    let room = ctx.content_rect().width() - 2.0 * BAR_MARGIN - 40.0;
-                    ui.set_max_width(room);
                     if self.annotating() {
-                        // One width and centred rows: the edit icons stay
-                        // where they are whatever the tool.
-                        ui.set_width(room.min(ANNOTATION_BAR_WIDTH));
-                    }
-                    // Centred only while the tools are open: otherwise the
-                    // bar is as wide as the icons and sits in the middle.
-                    let align = if self.annotating() {
-                        egui::Align::Center
-                    } else {
-                        egui::Align::Min
-                    };
-                    ui.with_layout(egui::Layout::top_down(align), |ui| {
-                        let annotating = self.annotating();
-                        let icons = |ui: &mut egui::Ui| match kind {
-                            Some(Kind::Image) => {
-                                let tips = self.edit_tips();
-                                let cropping = self.crop.is_some();
-                                let action = crop_ui::edit_buttons(ui, &tips.as_ref(), cropping);
-                                self.run_edit(action);
-                                if self.can_annotate() {
-                                    let tip = "Annotate: draw, write arrows and shapes";
-                                    if icon_toggle(ui, Icon::Markup, self.annotating(), tip)
-                                        .clicked()
-                                    {
-                                        self.toggle_markup();
-                                    }
-                                }
-                            }
-                            Some(Kind::Video | Kind::Audio) => {
-                                if kind == Some(Kind::Video) {
-                                    let tips = self.edit_tips();
-                                    let action = crop_ui::rotate_buttons(ui, &tips.as_ref());
-                                    self.run_edit(action);
-                                }
-                                self.trim_button(ctx, ui);
-                            }
-                            None => {}
-                        };
-                        if annotating {
-                            markup::row(ui, icons);
+                        ui.set_max_width(drawing_room);
+                        markup::themed(ui);
+                        ui.horizontal_wrapped(|ui| {
+                            self.edit_icons(ctx, ui, kind);
+                            ui.separator();
                             self.annotation_bar(ui);
-                        } else {
-                            ui.horizontal(icons);
-                        }
-                    });
+                        });
+                    } else {
+                        ui.set_max_width(room);
+                        ui.horizontal(|ui| self.edit_icons(ctx, ui, kind));
+                    }
                 });
             });
         self.edit_bar_height = shown.response.rect.height();
+    }
+
+    /// The buttons of the edit bar for a file of `kind`.
+    fn edit_icons(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, kind: Option<Kind>) {
+        match kind {
+            Some(Kind::Image) => {
+                // The tools that change the picture give way to drawing on it.
+                let annotating = self.annotating();
+                if !annotating {
+                    let tips = self.edit_tips();
+                    let cropping = self.crop.is_some();
+                    let action = crop_ui::edit_buttons(ui, &tips.as_ref(), cropping);
+                    self.run_edit(action);
+                }
+                if self.can_annotate() {
+                    let tip = "Annotate: draw, write arrows and shapes";
+                    let label = self.settings.tool_labels.then_some("Annotate");
+                    if label_button(ui, Icon::Markup, label, annotating, tip).clicked() {
+                        self.toggle_markup();
+                    }
+                }
+            }
+            Some(Kind::Video | Kind::Audio) => {
+                if kind == Some(Kind::Video) {
+                    let tips = self.edit_tips();
+                    let action = crop_ui::rotate_buttons(ui, &tips.as_ref());
+                    self.run_edit(action);
+                }
+                self.trim_button(ctx, ui);
+            }
+            None => {}
+        }
     }
 
     /// Show or hide the tag bar; shown, its field takes the cursor.
@@ -497,23 +503,10 @@ impl App {
         let timeline_width = (width - 24.0 - others).max(40.0);
         let step = wave_step(ctx.pixels_per_point());
         let columns = ((timeline_width - 12.0) / step).max(1.0) as usize;
-        let scanning = self
-            .wave
-            .as_ref()
-            .is_some_and(|(_, waveform)| !waveform.done.load(Relaxed));
         let levels = self.wave_columns(columns, duration).map(<[f32]>::to_vec);
-        // A waveform from the cache sweeps in from the left, easing out; one
-        // still being scanned is drawn as it grows, with no sweep.
+        // A finished waveform sweeps in from the left, easing out.
         let levels = levels.map(|mut levels| {
-            let started = *self.wave_reveal.get_or_insert_with(|| {
-                let reveal = Duration::from_secs_f32(WAVE_REVEAL_SECS);
-                let now = Instant::now();
-                if scanning {
-                    now.checked_sub(reveal).unwrap_or(now)
-                } else {
-                    now
-                }
-            });
+            let started = *self.wave_reveal.get_or_insert_with(Instant::now);
             let progress = (started.elapsed().as_secs_f32() / WAVE_REVEAL_SECS).min(1.0);
             if progress < 1.0 {
                 let eased = 1.0 - (1.0 - progress).powi(2);
@@ -523,15 +516,25 @@ impl App {
             levels
         });
         let settings = self.settings.clone();
-        let wave = levels
-            .as_deref()
-            .filter(|_| settings.waveform)
-            .map(|levels| Wave {
-                levels,
-                min: settings.wave_min,
-                max: settings.wave_max,
-                filled: settings.wave_filled,
-            });
+        // Until the scan is done the bar keeps the waveform's height and
+        // shows that it is loading.
+        let loading = settings.waveform
+            && self
+                .wave
+                .as_ref()
+                .is_some_and(|(_, waveform)| !waveform.done.load(Relaxed));
+        let wave = match levels.as_deref().filter(|_| settings.waveform) {
+            Some(levels) => Some(levels),
+            None if loading => Some(&[][..]),
+            None => None,
+        }
+        .map(|levels| Wave {
+            levels,
+            min: settings.wave_min,
+            max: settings.wave_max,
+            filled: settings.wave_filled,
+            loading,
+        });
         let mute_tip = self.tip("Mute", Action::Mute);
         let subtitles_tip = self.tip("Subtitles", Action::Subtitles);
         // Seek-bar thumbnails come turned as the file asks; add the user's turn.

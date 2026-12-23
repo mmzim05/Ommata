@@ -51,6 +51,8 @@ pub struct Settings {
     /// The arrow keys move both sides of a comparison to their next file, not
     /// only the one under the pointer.
     pub compare_step_both: bool,
+    /// Show text next to the icons of the annotation tools.
+    pub tool_labels: bool,
 }
 
 /// The order of a slideshow.
@@ -104,6 +106,7 @@ impl Default for Settings {
             slideshow_hide_progress: false,
             compare_offer: true,
             compare_step_both: false,
+            tool_labels: false,
         }
     }
 }
@@ -211,6 +214,7 @@ impl Settings {
                 "slideshow_hide_progress" => settings.slideshow_hide_progress = value == "true",
                 "compare_offer" => settings.compare_offer = value != "false",
                 "compare_step_both" => settings.compare_step_both = value == "true",
+                "tool_labels" => settings.tool_labels = value == "true",
                 _ => {}
             }
         }
@@ -253,7 +257,7 @@ impl Settings {
                  subtitle_color = {}\nsubtitle_outline_color = {}\nsubtitle_outline = {}\n\
                  subtitle_background = {}\nslideshow_order = {}\nslideshow_seconds = {}\n\
                  slideshow_hide_top = {}\nslideshow_hide_progress = {}\n\
-                 compare_offer = {}\ncompare_step_both = {}\n",
+                 compare_offer = {}\ncompare_step_both = {}\ntool_labels = {}\n",
                 self.check_updates,
                 self.waveform,
                 if self.wave_filled { "filled" } else { "bars" },
@@ -274,7 +278,8 @@ impl Settings {
                 self.slideshow_hide_top,
                 self.slideshow_hide_progress,
                 self.compare_offer,
-                self.compare_step_both
+                self.compare_step_both,
+                self.tool_labels
             )
             + &self.keys.to_settings()
     }
@@ -303,6 +308,7 @@ mod tests {
         settings.slideshow_hide_progress = true;
         settings.compare_offer = false;
         settings.compare_step_both = true;
+        settings.tool_labels = true;
         settings.keys.set(crate::keys::Action::Mute, Vec::new());
         assert_eq!(Settings::parse(&settings.to_text()), settings);
     }

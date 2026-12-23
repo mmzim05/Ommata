@@ -22,10 +22,27 @@ the new version.
   window that is already open, instead of a second one (#60).
 - Opening another photo or video while Ommata runs offers to compare it with the one that was
   open. The offer can be turned off until Ommata restarts, or for good (#60).
+- Settings, General: show text next to the icons of the annotation tools (#58).
+- Black bars baked in beside the picture (a 4:3 show in a 16:9 frame) are cropped away, as
+  bars above and below it already were (#62).
+
+### Changed
+
+- The annotation bar follows the theme, uses the icons other drawing apps have, and wraps to fit
+  narrow windows. Right-clicking a tool opens its list, lists show icons, and colours come from
+  one button with presets and a colour wheel (#58).
+- While a waveform is being scanned the seek bar shows a moving light, and the waveform appears
+  once it is complete, instead of filling in patches (#63).
 
 ### Fixed
 
 - Renaming the open video no longer sends it back to its start.
+- The annotation tools stay in place whichever tool is picked, and the bars no longer cover the
+  top crop handles of a tall photo (#49).
+- The Annotate button works while cropping: it keeps the crop and opens the tools (#58).
+- Seek bar thumbnails no longer show a frame of the video opened before (#61).
+- 10-bit video no longer has a slight green cast: its colours are converted with constants for
+  its own bit depth instead of the 8-bit ones (#57).
 - VC-1 videos no longer play all green on NVIDIA: the NVIDIA VA-API driver returns blank
   surfaces for VC-1, so those streams decode on the GPU through NVDEC instead (#56). The
   FFmpeg build now needs the nv-codec-headers, which `scripts/build-ffmpeg.sh` fetches.

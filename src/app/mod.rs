@@ -18,7 +18,7 @@ use ommata_core::readahead;
 use ommata_core::sidecar::{self, Meta};
 use ommata_core::trim::{self, Progress};
 use ommata_player::subtitle;
-use ommata_player::video::{self, Player};
+use ommata_player::video::{self, PictureArea, Player};
 use ommata_player::waveform::Waveform;
 use ommata_render::gpu::Gpu;
 use ommata_render::screen::{self, VideoView, turned_image};
@@ -30,7 +30,8 @@ use ommata_ui::settings::{Settings, SlideshowOrder};
 use ommata_ui::tags::{self, Filter};
 use ommata_ui::theme::{Theme, lerp};
 use ommata_ui::widgets::{
-    ICON_SIZE, Icon, filled_button, focus_ring, hand, icon, icon_button, icon_toggle, paint_icon,
+    ICON_SIZE, Icon, filled_button, focus_ring, hand, icon, icon_button, icon_toggle, label_button,
+    paint_icon,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -97,6 +97,8 @@ pub enum ShapeKind {
     Diamond,
 }
 
+/// All there is to a shape: a new one is a variant and its entries here. The
+/// tool's list, its icons and the drawing follow from them.
 impl ShapeKind {
     pub const ALL: [ShapeKind; 4] = [
         ShapeKind::Rectangle,

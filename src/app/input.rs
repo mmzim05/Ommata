@@ -164,7 +164,9 @@ impl App {
         let plain = modifiers.is_none();
         match key {
             Key::Escape => {
-                if self.compare.is_some() {
+                if egui::Popup::is_any_open(ctx) {
+                    // It closes the open list, and only that.
+                } else if self.compare.is_some() {
                     self.toggle_compare(ctx);
                 } else if self.slideshow.on {
                     self.toggle_slideshow(ctx);

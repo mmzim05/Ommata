@@ -81,6 +81,10 @@ pub(super) fn settings_ui(
                 ui,
                 "Otherwise only the side under the pointer. Ctrl+arrow does the other.",
             );
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new("Annotation tools").strong());
+            hand(ui.checkbox(&mut settings.tool_labels, "Show text next to the icons"));
+            hint(ui, "Off shows only icons; hover one for its name.");
         }
         SettingsTab::Tags => {
             ui.label(egui::RichText::new("Quick tags").strong());

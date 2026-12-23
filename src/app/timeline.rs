@@ -9,6 +9,9 @@ pub(super) struct Wave<'a> {
     pub(super) min: f32,
     pub(super) max: f32,
     pub(super) filled: bool,
+    /// The waveform is still being scanned: `levels` is empty and the bar
+    /// shows a sweep instead.
+    pub(super) loading: bool,
 }
 
 /// Height of the seek bar: taller when it shows a waveform.
@@ -229,6 +232,9 @@ pub(super) fn timeline(
                 painter.rect_filled(bar, CornerRadius::same(1), color_at(x));
             }
         }
+        if wave.loading {
+            loading_sweep(ui, track, base, palette.accent);
+        }
         shade_clipped();
         trim_handles(7.0, height, palette.fg);
         painter.rect_filled(
@@ -254,6 +260,31 @@ pub(super) fn timeline(
     (action, hover)
 }
 
+/// Seconds a loading sweep takes to cross the bar.
+const SWEEP_SECS: f64 = 1.4;
+
+/// The bar while its waveform is scanned: the plain track, with a soft light
+/// moving along it.
+fn loading_sweep(ui: &egui::Ui, track: Rect, base: Color32, accent: Color32) {
+    let painter = ui.painter().with_clip_rect(track);
+    painter.rect_filled(track, CornerRadius::same(2), base);
+    let span = track.width() * 0.3;
+    let phase = (ui.input(|input| input.time) / SWEEP_SECS).fract() as f32;
+    let head = track.left() - span + (track.width() + span) * phase;
+    let mut mesh = Mesh::default();
+    for (offset, strength) in [(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)] {
+        let color = accent.gamma_multiply(strength);
+        mesh.colored_vertex(pos2(head + span * offset, track.top()), color);
+        mesh.colored_vertex(pos2(head + span * offset, track.bottom()), color);
+    }
+    for first in [0, 2] {
+        mesh.add_triangle(first, first + 1, first + 2);
+        mesh.add_triangle(first + 1, first + 3, first + 2);
+    }
+    painter.add(Shape::mesh(mesh));
+    ui.ctx().request_repaint();
+}
+
 pub(super) const WAVE_STEP: f32 = 3.0;
 
 /// Distance between waveform columns in points: WAVE_STEP rounded to whole
@@ -262,13 +293,13 @@ pub(super) fn wave_step(pixels_per_point: f32) -> f32 {
     (WAVE_STEP * pixels_per_point).round().max(2.0) / pixels_per_point
 }
 
-/// The rows `top..bottom` (fractions of its height) of an unturned frame,
+/// The picture `area` of an unturned frame,
 /// filling `rect`.
-pub(super) fn cropped_rows(texture: egui::TextureId, rect: Rect, top: f32, bottom: f32) -> Shape {
+pub(super) fn cropped(texture: egui::TextureId, rect: Rect, area: PictureArea) -> Shape {
     let mut mesh = Mesh::with_texture(texture);
     mesh.add_rect_with_uv(
         rect,
-        Rect::from_min_max(pos2(0.0, top), pos2(1.0, bottom)),
+        Rect::from_min_max(pos2(area.left, area.top), pos2(area.right, area.bottom)),
         Color32::WHITE,
     );
     Shape::mesh(mesh)

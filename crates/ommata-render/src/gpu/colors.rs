@@ -77,8 +77,9 @@ pub(super) fn peak_of(frame: &ff::frame::Video) -> f32 {
 }
 
 /// Conversion for the frame's colour space and range. Unspecified HD video
-/// is BT.709, SD is BT.601, as players assume.
-pub(super) fn colors(frame: &ff::frame::Video) -> Colors {
+/// is BT.709, SD is BT.601, as players assume. `wide` planes hold their
+/// samples in the top bits of 16 (P010), others in 8.
+pub(super) fn colors(frame: &ff::frame::Video, wide: bool) -> Colors {
     use ff::ffi::{AVColorRange, AVColorSpace, AVColorTransferCharacteristic};
     // SAFETY: plain field reads on a valid frame.
     let (space, range, trc) = unsafe {
@@ -105,10 +106,25 @@ pub(super) fn colors(frame: &ff::frame::Video) -> Colors {
     };
     let green = 1.0 - red - blue;
     let full = range == AVColorRange::AVCOL_RANGE_JPEG;
-    let (luma_scale, chroma_scale, black) = if full {
-        (1.0, 1.0, 0.0)
+    // What 1.0 of a sampled value is in the video's own steps: a sample is
+    // `value * 2^shift / unit_max`, so a level `n` bits deep is `unit` per step.
+    let (bits, unit_max) = if wide {
+        (grain::depth(frame).unwrap_or(10).clamp(8, 16), 65535.0)
     } else {
-        (255.0 / 219.0, 255.0 / 224.0, 16.0 / 255.0)
+        (8, 255.0)
+    };
+    let shift = if wide { 16 - bits } else { 0 };
+    let unit = (1u32 << shift) as f32 / unit_max;
+    let steps = (1u32 << (bits - 8)) as f32;
+    let (luma_scale, chroma_scale, black) = if full {
+        let scale = 1.0 / (((1u32 << bits) - 1) as f32 * unit);
+        (scale, scale, 0.0)
+    } else {
+        (
+            1.0 / (219.0 * steps * unit),
+            1.0 / (224.0 * steps * unit),
+            16.0 * steps * unit,
+        )
     };
     // Columns: contribution of Y, Cb and Cr to (R, G, B).
     let luma = [luma_scale; 3];
@@ -122,15 +138,48 @@ pub(super) fn colors(frame: &ff::frame::Video) -> Colors {
         -2.0 * red * (1.0 - red) / green * chroma_scale,
         0.0,
     ];
+    let middle = (1u32 << (bits - 1)) as f32 * unit;
     Colors {
         matrix: [
             luma[0], luma[1], luma[2], cb[0], cb[1], cb[2], cr[0], cr[1], cr[2],
         ],
-        offset: [black, 128.0 / 255.0, 128.0 / 255.0],
+        offset: [black, middle, middle],
         peak: match transfer {
             Transfer::Sdr => DEFAULT_PEAK,
             Transfer::Pq | Transfer::Hlg => peak_of(frame),
         },
         transfer,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RGB the shader makes of the sampled `yuv`.
+    fn rgb(colors: &Colors, yuv: [f32; 3]) -> [f32; 3] {
+        let [y, cb, cr] = [0, 1, 2].map(|i| yuv[i] - colors.offset[i]);
+        let m = &colors.matrix;
+        [0, 1, 2].map(|c| m[c] * y + m[3 + c] * cb + m[6 + c] * cr)
+    }
+
+    /// The same picture as 8-bit and as 10-bit video must give the same RGB.
+    #[test]
+    fn ten_bit_matches_eight_bit() {
+        use ff::format::Pixel;
+        let eight = colors(&ff::frame::Video::new(Pixel::NV12, 1920, 1080), false);
+        let ten = colors(&ff::frame::Video::new(Pixel::P010LE, 1920, 1080), true);
+        for [y, cb, cr] in [
+            [126.0, 110.0, 140.0],
+            [16.0, 128.0, 128.0],
+            [235.0, 90.0, 200.0],
+        ] {
+            let from_eight = rgb(&eight, [y, cb, cr].map(|v| v / 255.0));
+            // P010 holds the 10-bit value in the top bits of 16.
+            let from_ten = rgb(&ten, [y, cb, cr].map(|v| v * 4.0 * 64.0 / 65535.0));
+            for (a, b) in from_eight.iter().zip(from_ten) {
+                assert!((a - b).abs() < 1e-4, "{from_eight:?} against {from_ten:?}");
+            }
+        }
     }
 }

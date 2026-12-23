@@ -112,9 +112,10 @@ impl App {
         };
         let cues = player.subtitles().due(player.shown_time());
         // The film itself: the frame without bars baked into it.
-        let film = player.picture_area().map_or(frame, |(top, bottom)| {
+        let film = player.picture_area().map_or(frame, |area| {
+            let x = |fraction: f32| frame.left() + fraction * frame.width();
             let y = |fraction: f32| frame.top() + fraction * frame.height();
-            Rect::from_x_y_ranges(frame.x_range(), y(top)..=y(bottom))
+            Rect::from_x_y_ranges(x(area.left)..=x(area.right), y(area.top)..=y(area.bottom))
         });
         // Textures live only while their cue shows.
         self.subtitle_textures
@@ -437,6 +438,19 @@ impl App {
         Rect::from_center_size(area.center() + self.pan, out * scale)
     }
 
+    /// The part of the canvas `rect` a photo fits in while it is cropped: clear
+    /// of the edges and of the bars at the top, which would cover the handles.
+    fn crop_area(&self, rect: Rect) -> Rect {
+        const MARGIN: f32 = 48.0;
+        let bars = self
+            .top_bar_bottom
+            .map_or(0.0, |bottom| bottom + self.edit_bar_extent() + 12.0);
+        let mut area = rect.shrink(MARGIN);
+        // In a very low window the photo keeps half the height.
+        area.min.y = area.min.y.max(bars.min(rect.center().y));
+        area
+    }
+
     pub(super) fn image_canvas(
         &mut self,
         ui: &mut egui::Ui,
@@ -471,7 +485,11 @@ impl App {
         };
         let out = shown.output_size(size);
         let out = vec2(out[0] as f32, out[1] as f32);
-        let area = rect.shrink(if self.crop.is_some() { 48.0 } else { 0.0 });
+        let area = if self.crop.is_some() {
+            self.crop_area(rect)
+        } else {
+            rect
+        };
 
         let image_rect = self.zoom_view(ui, rect, area, response, out, 1.0);
 
@@ -537,11 +555,11 @@ pub(super) fn edited_image(texture: egui::TextureId, rect: Rect, edit: &Edit) ->
 pub(super) struct VideoPicture {
     /// Quarter turns: the file's own (phone video) and the user's.
     pub(super) turns: u8,
-    /// Top and bottom of the picture in the frame, from 0 to 1. Black bars
-    /// baked into the frame are cropped away, so the window shows around the
-    /// picture as around any other. Unturned only: the bars are rows of the
-    /// decoded frame.
-    rows: (f32, f32),
+    /// Where the picture lies in the frame. Black bars baked into the frame
+    /// are cropped away, so the window shows around the picture as around any
+    /// other. Unturned only: the bars are rows and columns of the decoded
+    /// frame.
+    area: PictureArea,
     /// The size of the decoded frame.
     pub(super) frame: Vec2,
     /// The size of the picture as shown: cropped and turned.
@@ -554,18 +572,21 @@ impl VideoPicture {
     pub(super) fn of(player: &Player, turns: u8) -> Option<Self> {
         let info = player.info.as_ref()?;
         let turns = (info.turns + turns) % 4;
-        let rows = player
+        let area = player
             .picture_area()
             .filter(|_| turns == 0)
-            .unwrap_or((0.0, 1.0));
+            .unwrap_or(PictureArea::FULL);
         let frame = vec2(info.size[0] as f32, info.size[1] as f32);
-        let mut size = vec2(frame.x, frame.y * (rows.1 - rows.0));
+        let mut size = vec2(
+            frame.x * (area.right - area.left),
+            frame.y * (area.bottom - area.top),
+        );
         if turns % 2 == 1 {
             size = vec2(size.y, size.x);
         }
         Some(Self {
             turns,
-            rows,
+            area,
             frame,
             size,
         })
@@ -573,11 +594,17 @@ impl VideoPicture {
 
     /// The whole frame, bars included, reaching past the picture at `shown`.
     pub(super) fn frame_rect(&self, shown: Rect) -> Rect {
-        let (top, bottom) = self.rows;
-        let height = shown.height() / (bottom - top);
+        let area = self.area;
+        let size = vec2(
+            shown.width() / (area.right - area.left),
+            shown.height() / (area.bottom - area.top),
+        );
         Rect::from_min_size(
-            pos2(shown.left(), shown.top() - top * height),
-            vec2(shown.width(), height),
+            pos2(
+                shown.left() - area.left * size.x,
+                shown.top() - area.top * size.y,
+            ),
+            size,
         )
     }
 
@@ -597,10 +624,10 @@ impl VideoPicture {
 
     /// The picture from the frame's `texture`, filling `shown`.
     pub(super) fn shape(&self, texture: egui::TextureId, shown: Rect) -> Shape {
-        if self.rows == (0.0, 1.0) {
+        if self.area == PictureArea::FULL {
             turned_image(texture, shown, self.turns)
         } else {
-            cropped_rows(texture, shown, self.rows.0, self.rows.1)
+            cropped(texture, shown, self.area)
         }
     }
 }

@@ -34,6 +34,7 @@ pub(crate) use self::decode::Hardware;
 pub use self::decode::poster;
 use self::decode::*;
 use self::length::*;
+pub use self::letterbox::PictureArea;
 use self::letterbox::*;
 
 const MAX_FRAMES: usize = 4;
@@ -188,9 +189,9 @@ struct Shared {
     /// Set when the player closes, so a read waiting on the network gives up.
     closing: Arc<AtomicBool>,
     subtitles: Arc<Subtitles>,
-    /// The film's part of the frame, (top, bottom) as fractions of its
-    /// height, once found: a letterboxed film's picture without its bars.
-    area: Mutex<Option<(f32, f32)>>,
+    /// The film's part of the frame, once found: a letterboxed or
+    /// pillarboxed film's picture without its bars.
+    area: Mutex<Option<PictureArea>>,
     /// The frame on screen (or the seek target), for measuring the bars.
     playhead: AtomicU64,
     /// Set by a seek: the bars are measured again at once.
@@ -382,9 +383,8 @@ impl Player {
         threads
     }
 
-    /// The film's part of the frame without baked-in letterbox bars, (top,
-    /// bottom) as fractions of the frame's height, once found.
-    pub fn picture_area(&self) -> Option<(f32, f32)> {
+    /// The film's part of the frame without baked-in black bars, once found.
+    pub fn picture_area(&self) -> Option<PictureArea> {
         *lock(&self.shared.area)
     }
 

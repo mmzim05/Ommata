@@ -280,7 +280,10 @@ impl Gpu {
             descriptor.width.div_ceil(2),
             descriptor.height.div_ceil(2),
         )?;
-        let colors = colors(frame.video());
+        let colors = colors(
+            frame.video(),
+            descriptor.layers[0].drm_format == DRM_FORMAT_R16,
+        );
         if frame.grain().is_some() && self.grain.is_none() {
             let device = &self.device;
             self.grain = Some(checked(device, || GrainPasses::new(device))?);

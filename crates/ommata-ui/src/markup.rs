@@ -1,9 +1,11 @@
 //! The annotation tools on screen: the tool bar, drawing with the pointer, and
 //! the layer drawn over the photo. The marks themselves live in `annotate`.
 
-use crate::widgets::{Icon, hand, icon_toggle};
+use crate::theme::lerp;
+use crate::widgets::{Icon, ListButton, hand, icon_item, label_button, list_button, paint_icon};
 use egui::{
-    self, Color32, CursorIcon, Pos2, Rect, Response, TextureHandle, TextureOptions, Ui, pos2, vec2,
+    self, Color32, CursorIcon, Pos2, Rect, Response, TextureHandle, TextureOptions, Ui, Vec2, pos2,
+    vec2,
 };
 use ommata_core::annotate::{self, End, Item, Layer, LineStyle, Pen, ShapeKind};
 use ommata_core::bitmap::Bitmap;
@@ -20,8 +22,14 @@ const PICK_REACH: f32 = 6.0;
 const HIGHLIGHT_OPACITY: f32 = 0.4;
 /// Widths are shown in thousandths of the photo's shorter side.
 const WIDTH_UNIT: f32 = 0.001;
-/// Below this much room (screen points) the bar's rows wrap.
-const NARROW: f32 = 600.0;
+/// The widest the bar gets while the tools are open: its items flow along
+/// it and wrap, so a wide window gets no more than the items need.
+const BAR_WIDTH: f32 = 900.0;
+/// The same with text beside the icons.
+const BAR_WIDTH_LABELS: f32 = 1100.0;
+const SLIDER_WIDTH: f32 = 96.0;
+/// The room a slider with its value and name needs on a line.
+const SLIDER_ROOM: f32 = SLIDER_WIDTH + 150.0;
 const COLORS: [Color32; 7] = [
     Color32::from_rgb(230, 57, 70),
     Color32::from_rgb(255, 159, 28),
@@ -66,8 +74,8 @@ impl Tool {
             Tool::Highlighter => Icon::Highlighter,
             Tool::Line => Icon::LineTool,
             Tool::Shape => Icon::ShapeTool,
-            Tool::Eraser => Icon::Eraser,
-            Tool::Rub => Icon::Rub,
+            Tool::Eraser => Icon::ObjectEraser,
+            Tool::Rub => Icon::Eraser,
         }
     }
 
@@ -235,70 +243,84 @@ impl Markup {
 
     // ---- bar -------------------------------------------------------------------
 
-    /// The tools, colours and the options of the tool in use.
-    pub fn bar(&mut self, ui: &mut Ui, can_undo: bool, can_redo: bool) -> Option<Command> {
+    /// The width the bar takes while the tools are open.
+    pub fn bar_width(labels: bool) -> f32 {
+        if labels { BAR_WIDTH_LABELS } else { BAR_WIDTH }
+    }
+
+    /// The tools, colours and the options of the tool in use, with text beside
+    /// the icons when `labels`. They flow on in `ui`, which wraps, so the bar
+    /// has no gaps wider than an item.
+    pub fn bar(
+        &mut self,
+        ui: &mut Ui,
+        can_undo: bool,
+        can_redo: bool,
+        labels: bool,
+    ) -> Option<Command> {
         let mut command = None;
-        row(ui, |ui| {
-            let draw = self.draw_tool;
-            self.tool_group(ui, draw, &DRAW);
-            self.tool_group(ui, Tool::Highlighter, &[Tool::Highlighter]);
-            let erase = self.erase_tool;
-            self.tool_group(ui, erase, &ERASE);
-            ui.separator();
-            let undo = ui.add_enabled(can_undo, egui::Button::new("Undo"));
-            if hand(undo).on_hover_text("Undo (Ctrl+Z)").clicked() {
-                command = Some(Command::Undo);
-            }
-            let redo = ui.add_enabled(can_redo, egui::Button::new("Redo"));
-            if hand(redo).on_hover_text("Redo (Ctrl+Shift+Z)").clicked() {
-                command = Some(Command::Redo);
-            }
+        let draw = self.draw_tool;
+        self.tool_group(ui, draw, &DRAW, labels);
+        self.tool_group(ui, Tool::Highlighter, &[Tool::Highlighter], labels);
+        let erase = self.erase_tool;
+        self.tool_group(ui, erase, &ERASE, labels);
+        ui.separator();
+        let undo = ui.add_enabled_ui(can_undo, |ui| {
+            let text = labels.then_some("Undo");
+            label_button(ui, Icon::Undo, text, false, "Undo (Ctrl+Z)")
         });
-        row(ui, |ui| self.colors(ui));
-        self.options(ui);
+        if undo.inner.clicked() {
+            command = Some(Command::Undo);
+        }
+        let redo = ui.add_enabled_ui(can_redo, |ui| {
+            let text = labels.then_some("Redo");
+            label_button(ui, Icon::Redo, text, false, "Redo (Ctrl+Shift+Z)")
+        });
+        if redo.inner.clicked() {
+            command = Some(Command::Redo);
+        }
+        ui.separator();
+        color_button(ui, &mut self.color, "Colour");
+        ui.separator();
+        self.options(ui, labels);
         command
     }
 
     /// One button for a group of tools: it shows the group's current tool and
-    /// picks it; a small arrow beside it lists the others.
-    fn tool_group(&mut self, ui: &mut Ui, shown: Tool, group: &[Tool]) {
+    /// picks it. Its arrow, or a right click, lists the others.
+    fn tool_group(&mut self, ui: &mut Ui, shown: Tool, group: &[Tool], labels: bool) {
         let selected = group.contains(&self.tool);
-        if icon_toggle(ui, shown.icon(), selected, shown.tip()).clicked() {
-            self.select(shown);
-        }
-        if group.len() < 2 {
-            return;
-        }
-        let (rect, response) =
-            ui.allocate_exact_size(vec2(14.0, crate::widgets::ICON_SIZE), egui::Sense::click());
-        let response = hand(response).on_hover_text("More tools");
-        let color = if response.hovered() {
-            ui.visuals().strong_text_color()
-        } else {
-            ui.visuals().weak_text_color()
-        };
-        let c = rect.center() + vec2(0.0, 6.0);
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![
-                c + vec2(-3.5, -2.0),
-                c + vec2(3.5, -2.0),
-                c + vec2(0.0, 2.5),
-            ],
-            color,
-            egui::Stroke::NONE,
-        ));
+        let label = labels.then(|| shown.name());
         let mut chosen = None;
-        egui::Popup::menu(&response).show(|ui| {
-            for &tool in group {
-                if ui
-                    .selectable_label(self.tool == tool, tool.name())
-                    .on_hover_text(tool.tip())
-                    .clicked()
-                {
-                    chosen = Some(tool);
-                }
+        if let [only] = group {
+            if label_button(ui, only.icon(), label, selected, only.tip()).clicked() {
+                chosen = Some(*only);
             }
-        });
+        } else {
+            let button = ListButton {
+                label,
+                selected,
+                tip: shown.tip(),
+                whole: false,
+            };
+            let paint = |painter: &egui::Painter, center, color| {
+                paint_icon(painter, shown.icon(), center, color);
+            };
+            let clicked = list_button(ui, paint, button, |ui| {
+                for &tool in group {
+                    let paint = |painter: &egui::Painter, center, color| {
+                        paint_icon(painter, tool.icon(), center, color);
+                    };
+                    let item = icon_item(ui, paint, tool.name(), self.tool == tool);
+                    if item.on_hover_text(tool.tip()).clicked() {
+                        chosen = Some(tool);
+                    }
+                }
+            });
+            if clicked {
+                chosen = Some(shown);
+            }
+        }
         if let Some(tool) = chosen {
             self.select(tool);
         }
@@ -345,65 +367,34 @@ impl Markup {
         }
     }
 
-    fn colors(&mut self, ui: &mut Ui) {
-        for color in COLORS {
-            let (rect, response) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::click());
-            let painter = ui.painter();
-            painter.circle_filled(rect.center(), 7.0, color);
-            let ring = if self.color == color {
-                ui.visuals().selection.stroke
-            } else {
-                egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color)
-            };
-            painter.circle_stroke(rect.center(), 8.5, ring);
-            if hand(response).clicked() {
-                self.color = color;
-            }
-        }
-        let mut custom = self.color;
-        if ui.color_edit_button_srgba(&mut custom).changed() {
-            self.color = Color32::from_rgb(custom.r(), custom.g(), custom.b());
-        }
-    }
-
-    fn options(&mut self, ui: &mut Ui) {
+    fn options(&mut self, ui: &mut Ui, labels: bool) {
         match self.tool {
-            Tool::Pencil => row(ui, |ui| {
+            Tool::Pencil => {
                 width_slider(ui, "Width", &mut self.pencil_width);
                 opacity_slider(ui, &mut self.opacity);
-            }),
-            Tool::Highlighter => row(ui, |ui| {
-                width_slider(ui, "Width", &mut self.highlighter_width);
-            }),
+            }
+            Tool::Highlighter => width_slider(ui, "Width", &mut self.highlighter_width),
             Tool::Line => {
-                row(ui, |ui| {
-                    width_slider(ui, "Width", &mut self.line_width);
-                    opacity_slider(ui, &mut self.opacity);
-                });
-                row(ui, |ui| {
-                    style_picker(ui, &mut self.style);
-                    end_picker(ui, "Start", &mut self.start);
-                    end_picker(ui, "End", &mut self.end);
-                });
+                width_slider(ui, "Width", &mut self.line_width);
+                opacity_slider(ui, &mut self.opacity);
+                style_picker(ui, &mut self.style, labels);
+                end_picker(ui, "Start", &mut self.start, labels);
+                end_picker(ui, "End", &mut self.end, labels);
             }
             Tool::Shape => {
-                row(ui, |ui| {
-                    width_slider(ui, "Outline", &mut self.line_width);
-                    opacity_slider(ui, &mut self.opacity);
-                });
-                row(ui, |ui| {
-                    style_picker(ui, &mut self.style);
-                    shape_picker(ui, &mut self.shape);
-                    ui.checkbox(&mut self.filled, "Fill");
-                    if self.filled {
-                        ui.color_edit_button_srgba(&mut self.fill);
-                    }
-                });
+                width_slider(ui, "Outline", &mut self.line_width);
+                opacity_slider(ui, &mut self.opacity);
+                style_picker(ui, &mut self.style, labels);
+                shape_picker(ui, &mut self.shape, labels);
+                ui.checkbox(&mut self.filled, "Fill");
+                if self.filled {
+                    color_button(ui, &mut self.fill, "Fill colour");
+                }
             }
-            Tool::Eraser => row(ui, |ui| {
+            Tool::Eraser => {
                 ui.label("Click a mark to remove it. The photo is never touched.");
-            }),
-            Tool::Rub => row(ui, |ui| width_slider(ui, "Size", &mut self.rub_width)),
+            }
+            Tool::Rub => width_slider(ui, "Size", &mut self.rub_width),
         }
     }
 
@@ -634,42 +625,153 @@ fn color_image(bitmap: Bitmap) -> egui::ColorImage {
     egui::ColorImage::new(bitmap.size, pixels)
 }
 
-/// A row of the bar, centred: the width it took last frame says how far to
-/// start from the left. In a window too narrow for the bar its items wrap.
-pub fn row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    if ui.available_width() < NARROW {
-        ui.horizontal_wrapped(add);
-        return;
+/// The bar's widgets in the theme: a rail that shows, and buttons no wider
+/// than the colour swatches.
+pub fn themed(ui: &mut Ui) {
+    let ground = ui.visuals().window_fill;
+    let ink = ui.visuals().text_color();
+    let spacing = ui.spacing_mut();
+    spacing.slider_width = SLIDER_WIDTH;
+    spacing.interact_size.x = 24.0;
+    let widgets = &mut ui.visuals_mut().widgets;
+    widgets.inactive.bg_fill = lerp(ground, ink, 0.2);
+    widgets.hovered.bg_fill = lerp(ground, ink, 0.3);
+}
+
+/// A round swatch of `color`, ringed while `selected` or hovered.
+fn swatch(ui: &mut Ui, color: Color32, selected: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::click());
+    let ring = if selected {
+        ui.visuals().selection.stroke
+    } else if response.hovered() {
+        ui.visuals().widgets.hovered.fg_stroke
+    } else {
+        egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color)
+    };
+    let painter = ui.painter();
+    painter.circle_filled(rect.center(), 9.0, color);
+    painter.circle_stroke(rect.center(), 10.5, ring);
+    hand(response)
+}
+
+/// One swatch of the current colour; its menu has the presets and a picker
+/// for any other.
+fn color_button(ui: &mut Ui, color: &mut Color32, tip: &str) {
+    let response = swatch(ui, *color, false).on_hover_text(tip);
+    egui::Popup::menu(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.horizontal(|ui| {
+                for preset in COLORS {
+                    if swatch(ui, preset, *color == preset).clicked() {
+                        *color = preset;
+                        ui.close();
+                    }
+                }
+            });
+            // The hue is kept beside the colour: a grey has none to go back to.
+            let id = ui.make_persistent_id("picked hue");
+            let mut hsva = ui
+                .data(|data| data.get_temp::<egui::ecolor::Hsva>(id))
+                .filter(|hsva| Color32::from(*hsva) == *color)
+                .unwrap_or_else(|| egui::ecolor::Hsva::from(*color));
+            if color_wheel(ui, &mut hsva) {
+                *color = Color32::from(hsva);
+                ui.data_mut(|data| data.insert_temp(id, hsva));
+            }
+        });
+}
+
+/// How far the colour wheel reaches from its middle.
+const WHEEL_RADIUS: f32 = 70.0;
+
+/// A colour wheel: the hue round it, the saturation out from its middle, and
+/// a bar under it for the brightness. Returns whether `hsva` changed.
+fn color_wheel(ui: &mut Ui, hsva: &mut egui::ecolor::Hsva) -> bool {
+    use egui::ecolor::Hsva;
+    use std::f32::consts::TAU;
+    let mut changed = false;
+    let (rect, response) = ui.allocate_exact_size(
+        Vec2::splat(2.0 * WHEEL_RADIUS),
+        egui::Sense::click_and_drag(),
+    );
+    let center = rect.center();
+    if let Some(pointer) = response.interact_pointer_pos() {
+        let offset = pointer - center;
+        hsva.h = (-offset.y).atan2(offset.x).rem_euclid(TAU) / TAU;
+        hsva.s = (offset.length() / WHEEL_RADIUS).min(1.0);
+        changed = true;
     }
-    let id = ui.next_auto_id();
-    let known: Option<f32> = ui.data(|data| data.get_temp(id));
-    let pad = known.map_or(0.0, |width| ((ui.available_width() - width) / 2.0).max(0.0));
-    let mut width = 0.0;
-    ui.horizontal(|ui| {
-        if pad > 0.0 {
-            ui.add_space(pad);
-        }
-        let start = ui.cursor().left();
-        add(ui);
-        width = ui.min_rect().right() - start;
-    });
-    if known.is_none_or(|known| (known - width).abs() > 0.5) {
-        ui.data_mut(|data| data.insert_temp(id, width));
-        ui.ctx().request_repaint();
+    // White in the middle, the pure hue round the rim, both as bright as set.
+    let mut disc = egui::Mesh::default();
+    disc.colored_vertex(center, Color32::from(Hsva::new(0.0, 0.0, hsva.v, 1.0)));
+    const STEPS: u32 = 180;
+    for step in 0..=STEPS {
+        let hue = step as f32 / STEPS as f32;
+        let at = center + WHEEL_RADIUS * vec2((hue * TAU).cos(), -(hue * TAU).sin());
+        disc.colored_vertex(at, Color32::from(Hsva::new(hue, 1.0, hsva.v, 1.0)));
+    }
+    for step in 0..STEPS {
+        disc.add_triangle(0, step + 1, step + 2);
+    }
+    let painter = ui.painter();
+    painter.add(disc);
+    let rim = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    painter.circle_stroke(center, WHEEL_RADIUS, egui::Stroke::new(1.0, rim));
+    let marker = center + hsva.s * WHEEL_RADIUS * vec2((hsva.h * TAU).cos(), -(hsva.h * TAU).sin());
+    painter.circle_filled(marker, 5.0, Color32::from(*hsva));
+    painter.circle_stroke(marker, 6.0, egui::Stroke::new(1.5, Color32::WHITE));
+    painter.circle_stroke(marker, 7.0, egui::Stroke::new(1.0, Color32::BLACK));
+
+    let (bar, bar_response) = ui.allocate_exact_size(
+        vec2(2.0 * WHEEL_RADIUS, 14.0),
+        egui::Sense::click_and_drag(),
+    );
+    if let Some(pointer) = bar_response.interact_pointer_pos() {
+        hsva.v = ((pointer.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+        changed = true;
+    }
+    let mut gradient = egui::Mesh::default();
+    let bright = Color32::from(Hsva::new(hsva.h, hsva.s, 1.0, 1.0));
+    gradient.colored_vertex(bar.left_top(), Color32::BLACK);
+    gradient.colored_vertex(bar.right_top(), bright);
+    gradient.colored_vertex(bar.right_bottom(), bright);
+    gradient.colored_vertex(bar.left_bottom(), Color32::BLACK);
+    gradient.add_triangle(0, 1, 2);
+    gradient.add_triangle(0, 2, 3);
+    let painter = ui.painter();
+    painter.add(gradient);
+    let knob = pos2(bar.left() + hsva.v * bar.width(), bar.center().y);
+    painter.circle_stroke(knob, 6.0, egui::Stroke::new(1.5, Color32::WHITE));
+    painter.circle_stroke(knob, 7.0, egui::Stroke::new(1.0, Color32::BLACK));
+    changed
+}
+
+/// Start a new line when a slider would not fit on this one: it takes its
+/// value and name along without wrapping them.
+fn room_for_slider(ui: &mut Ui) {
+    // `available_width` is the whole row's in a wrapping layout.
+    if ui.available_size_before_wrap().x < SLIDER_ROOM {
+        ui.end_row();
     }
 }
 
 fn width_slider(ui: &mut Ui, label: &str, width: &mut f32) {
+    room_for_slider(ui);
     let mut units = *width / WIDTH_UNIT;
-    let slider = egui::Slider::new(&mut units, 1.0..=100.0).text(label);
+    let slider = egui::Slider::new(&mut units, 1.0..=100.0)
+        .trailing_fill(true)
+        .text(label);
     if ui.add(slider).changed() {
         *width = units * WIDTH_UNIT;
     }
 }
 
 fn opacity_slider(ui: &mut Ui, opacity: &mut f32) {
+    room_for_slider(ui);
     let mut percent = *opacity * 100.0;
     let slider = egui::Slider::new(&mut percent, 5.0..=100.0)
+        .trailing_fill(true)
         .suffix("%")
         .text("Opacity");
     if ui.add(slider).changed() {
@@ -677,46 +779,139 @@ fn opacity_slider(ui: &mut Ui, opacity: &mut f32) {
     }
 }
 
-fn style_picker(ui: &mut Ui, style: &mut LineStyle) {
-    let name = |style: LineStyle| match style {
-        LineStyle::Solid => "Solid",
-        LineStyle::Dashed => "Dashed",
-        LineStyle::Dotted => "Dotted",
-    };
-    egui::ComboBox::from_id_salt("annotation line style")
-        .selected_text(name(*style))
-        .show_ui(ui, |ui| {
-            for option in [LineStyle::Solid, LineStyle::Dashed, LineStyle::Dotted] {
-                ui.selectable_value(style, option, name(option));
-            }
-        });
+/// What a choice in a list looks like.
+#[derive(Clone, Copy)]
+enum Glyph {
+    Style(LineStyle),
+    /// An end of a line; `true` draws it at the start (the left).
+    End(End, bool),
+    Shape(ShapeKind),
 }
 
-fn end_picker(ui: &mut Ui, label: &str, end: &mut End) {
-    let name = |end: End| match end {
-        End::None => "Plain",
-        End::Arrow => "Arrow",
-        End::OpenArrow => "Open arrow",
-        End::Dot => "Dot",
-    };
-    ui.label(label);
-    egui::ComboBox::from_id_salt(("annotation line end", label))
-        .selected_text(name(*end))
-        .show_ui(ui, |ui| {
-            for option in [End::None, End::Arrow, End::OpenArrow, End::Dot] {
-                ui.selectable_value(end, option, name(option));
+impl Glyph {
+    /// Draw the glyph about 16 px across, centred on `center`.
+    fn paint(self, painter: &egui::Painter, center: Pos2, color: Color32) {
+        let stroke = egui::Stroke::new(1.6, color);
+        let at = |x: f32, y: f32| center + vec2(x, y);
+        match self {
+            Glyph::Style(LineStyle::Solid) => {
+                painter.line_segment([at(-8.0, 0.0), at(8.0, 0.0)], stroke);
             }
-        });
+            Glyph::Style(LineStyle::Dashed) => {
+                for x in [-8.0, -1.5, 5.0] {
+                    painter.line_segment([at(x, 0.0), at(x + 4.0, 0.0)], stroke);
+                }
+            }
+            Glyph::Style(LineStyle::Dotted) => {
+                for x in [-7.0, -3.5, 0.0, 3.5, 7.0] {
+                    painter.circle_filled(at(x, 0.0), 1.0, color);
+                }
+            }
+            Glyph::End(end, start) => {
+                let side = if start { -1.0 } else { 1.0 };
+                let tip = at(8.0 * side, 0.0);
+                let body = match end {
+                    End::None => 8.0,
+                    End::Arrow | End::OpenArrow => 3.0,
+                    End::Dot => 5.0,
+                };
+                painter.line_segment([at(-8.0 * side, 0.0), at(body * side, 0.0)], stroke);
+                match end {
+                    End::None => {}
+                    End::Arrow => {
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![tip, at(2.0 * side, -4.0), at(2.0 * side, 4.0)],
+                            color,
+                            egui::Stroke::NONE,
+                        ));
+                    }
+                    End::OpenArrow => {
+                        painter.add(egui::Shape::line(
+                            vec![at(3.0 * side, -4.5), tip, at(3.0 * side, 4.5)],
+                            stroke,
+                        ));
+                    }
+                    End::Dot => {
+                        painter.circle_filled(at(6.0 * side, 0.0), 2.5, color);
+                    }
+                }
+            }
+            Glyph::Shape(shape) => {
+                let bounds = Rect::from_center_size(center, vec2(15.0, 12.0));
+                painter.add(egui::Shape::closed_line(shape.outline(bounds), stroke));
+            }
+        }
+    }
 }
 
-fn shape_picker(ui: &mut Ui, shape: &mut ShapeKind) {
-    egui::ComboBox::from_id_salt("annotation shape")
-        .selected_text(shape.label())
-        .show_ui(ui, |ui| {
-            for option in ShapeKind::ALL {
-                ui.selectable_value(shape, option, option.label());
+/// A button showing the current `value` of a choice, its list of `options`
+/// under it, each with its glyph.
+fn picker<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    title: &str,
+    value: &mut T,
+    options: &[T],
+    look: impl Fn(T) -> (Glyph, &'static str),
+    labels: bool,
+) {
+    let (glyph, name) = look(*value);
+    let button = ListButton {
+        label: labels.then_some(name),
+        selected: false,
+        tip: &format!("{title}: {name}"),
+        whole: true,
+    };
+    let paint = |painter: &egui::Painter, center, color| glyph.paint(painter, center, color);
+    list_button(ui, paint, button, |ui| {
+        for &option in options {
+            let (glyph, name) = look(option);
+            let paint =
+                |painter: &egui::Painter, center, color| glyph.paint(painter, center, color);
+            if icon_item(ui, paint, name, *value == option).clicked() {
+                *value = option;
             }
-        });
+        }
+    });
+}
+
+fn style_picker(ui: &mut Ui, style: &mut LineStyle, labels: bool) {
+    let look = |style: LineStyle| {
+        let name = match style {
+            LineStyle::Solid => "Solid",
+            LineStyle::Dashed => "Dashed",
+            LineStyle::Dotted => "Dotted",
+        };
+        (Glyph::Style(style), name)
+    };
+    let options = [LineStyle::Solid, LineStyle::Dashed, LineStyle::Dotted];
+    picker(ui, "Line style", style, &options, look, labels);
+}
+
+fn end_picker(ui: &mut Ui, title: &str, end: &mut End, labels: bool) {
+    let start = title == "Start";
+    let look = |end: End| {
+        let name = match end {
+            End::None => "Plain",
+            End::Arrow => "Arrow",
+            End::OpenArrow => "Open arrow",
+            End::Dot => "Dot",
+        };
+        (Glyph::End(end, start), name)
+    };
+    let options = [End::None, End::Arrow, End::OpenArrow, End::Dot];
+    picker(
+        ui,
+        &format!("{title} of the line"),
+        end,
+        &options,
+        look,
+        labels,
+    );
+}
+
+fn shape_picker(ui: &mut Ui, shape: &mut ShapeKind, labels: bool) {
+    let look = |shape: ShapeKind| (Glyph::Shape(shape), shape.label());
+    picker(ui, "Shape", shape, &ShapeKind::ALL, look, labels);
 }
 
 #[cfg(test)]

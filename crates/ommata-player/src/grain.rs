@@ -90,7 +90,7 @@ pub struct Grain {
 }
 
 /// Bit depth of a frame's pixels; for a hardware frame, of its surfaces.
-fn depth(frame: &ff::frame::Video) -> Option<u32> {
+pub fn depth(frame: &ff::frame::Video) -> Option<u32> {
     // SAFETY: plain reads of a valid frame and its hardware frames context.
     unsafe {
         let raw = frame.as_ptr();

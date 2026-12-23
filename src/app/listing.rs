@@ -419,8 +419,10 @@ impl App {
 
     pub(super) fn wave_columns(&mut self, columns: usize, duration: f64) -> Option<&[f32]> {
         let (_, waveform) = self.wave.as_ref()?;
-        // A waveform being scanned shows the parts scanned so far.
-        if waveform.none.load(Relaxed) || waveform.revision() == 0 {
+        // Nothing is drawn until the scan is done: a long file's stretches
+        // are scanned side by side, and showing them as they arrive is odd to
+        // look at. The bar shows that it is loading meanwhile.
+        if waveform.none.load(Relaxed) || !waveform.done.load(Relaxed) {
             return None;
         }
         let smooth = self.settings.wave_smooth;
