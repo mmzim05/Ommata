@@ -836,20 +836,9 @@ impl Glyph {
                     }
                 }
             }
-            Glyph::Shape(ShapeKind::Rectangle) => {
-                let bounds = Rect::from_center_size(center, vec2(15.0, 11.0));
-                painter.rect_stroke(bounds, 1.0, stroke, egui::StrokeKind::Middle);
-            }
-            Glyph::Shape(ShapeKind::Ellipse) => {
-                painter.add(egui::Shape::ellipse_stroke(center, vec2(7.5, 5.5), stroke));
-            }
-            Glyph::Shape(ShapeKind::Triangle) => {
-                let corners = vec![at(0.0, -6.5), at(7.5, 6.0), at(-7.5, 6.0)];
-                painter.add(egui::Shape::closed_line(corners, stroke));
-            }
-            Glyph::Shape(ShapeKind::Diamond) => {
-                let corners = vec![at(0.0, -7.0), at(7.5, 0.0), at(0.0, 7.0), at(-7.5, 0.0)];
-                painter.add(egui::Shape::closed_line(corners, stroke));
+            Glyph::Shape(shape) => {
+                let bounds = Rect::from_center_size(center, vec2(15.0, 12.0));
+                painter.add(egui::Shape::closed_line(shape.outline(bounds), stroke));
             }
         }
     }
