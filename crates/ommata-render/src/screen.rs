@@ -302,4 +302,85 @@ mod tests {
         let image = image::RgbaImage::from_raw(width, height, pixels).unwrap();
         image.save(dir.join("hdr.png")).unwrap();
     }
+
+    /// Two videos play on one clock on the GPU: while playing, after a seek
+    /// and in a drag, each shows the frame for its own time. The second clip
+    /// starts OMMATA_TEST_OFFSET seconds after the first:
+    /// OMMATA_TEST_VIDEO=a.mp4 OMMATA_TEST_VIDEO_2=b.mp4 OMMATA_TEST_OFFSET=4.2
+    /// cargo test pair_keeps -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn pair_keeps_two_videos_on_one_clock() {
+        use ommata_player::pair::{Pair, Side};
+        let var = |name: &str| std::env::var(name).unwrap();
+        let offset: f64 = var("OMMATA_TEST_OFFSET").parse().unwrap();
+        ffmpeg_next::init().unwrap();
+        let ctx = egui::Context::default();
+        let (device, queue) = crate::gpu::headless();
+        let mut gpu = crate::gpu::Gpu::new(device, queue, None).expect("GPU video path");
+        let mut views = [VideoView::default(), VideoView::default()];
+        let mut pair = Pair::new(["OMMATA_TEST_VIDEO", "OMMATA_TEST_VIDEO_2"].map(|name| {
+            let player = Player::open(var(name).into(), &waker(&ctx), true);
+            player.set_target(1280, 720);
+            player
+        }));
+        pair.muted = true;
+        // Runs for `secs` and returns the worst distance between a shown frame
+        // and the clock, in frames of its video, over the last half.
+        let mut pump = |pair: &mut Pair, secs: f64| {
+            let started = std::time::Instant::now();
+            let mut worst: f64 = 0.0;
+            while started.elapsed().as_secs_f64() < secs {
+                pair.update(|side, player| {
+                    let view = &mut views[side.index()];
+                    player.update(&mut view.screen(&ctx, Some(&mut gpu)))
+                });
+                if started.elapsed().as_secs_f64() > secs / 2.0 {
+                    for (side, start) in [(Side::Left, 0.0), (Side::Right, pair.offset())] {
+                        let behind = pair.time() - start - pair.player(side).frame_pts;
+                        worst = worst.max(behind.abs() / pair.frame_secs(side));
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            worst
+        };
+        let check = |what: &str, pair: &Pair, worst: f64| {
+            eprintln!("{what}: at {:.3}, off by {worst:.2} frames", pair.time());
+            assert!(worst < 2.0, "{what}: {worst:.2} frames off");
+        };
+
+        let worst = pump(&mut pair, 2.0);
+        check("from their own starts", &pair, worst);
+        assert!(pair.time() > 1.0, "playing: {:.3}", pair.time());
+
+        pair.set_offset(offset);
+        pair.seek(10.0);
+        let worst = pump(&mut pair, 2.0);
+        check("with an offset", &pair, worst);
+        assert!(pair.time() > 11.0, "playing: {:.3}", pair.time());
+
+        pair.set_paused(true);
+        pair.seek(15.0);
+        let worst = pump(&mut pair, 1.0);
+        check("paused", &pair, worst);
+        assert_eq!(pair.time(), 15.0);
+
+        pair.scrub(8.0);
+        let worst = pump(&mut pair, 1.5);
+        check("dragged", &pair, worst);
+
+        pair.set_paused(false);
+        let worst = pump(&mut pair, 2.0);
+        check("playing on after a drag", &pair, worst);
+        assert!(pair.time() > 9.0, "playing: {:.3}", pair.time());
+
+        let (_, end) = pair.span();
+        pair.seek(end - 0.5);
+        pump(&mut pair, 2.0);
+        assert!(pair.at_end() && pair.paused(), "stops at {:.3}", pair.time());
+        for view in &views {
+            assert!(view.gpu_texture.is_some(), "a frame wasn't drawn on the GPU");
+        }
+    }
 }

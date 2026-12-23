@@ -6,7 +6,7 @@ use crate::grain::Grain;
 use crate::hwaccel;
 use crate::nvdec::{self, NvdecDevice};
 use crate::subtitle::{StreamDecoder, Subtitles};
-use crate::vaapi::{self, VaDevice, VaFrame};
+use crate::vaapi::{self, VaDevice, VaDisplay, VaFrame};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ffmpeg_next as ff;
 use ommata_core::bitmap::Bitmap;
@@ -31,6 +31,7 @@ mod letterbox;
 use self::audio::*;
 use self::cache::*;
 pub use self::decode::poster;
+pub(crate) use self::decode::Hardware;
 use self::decode::*;
 use self::length::*;
 use self::letterbox::*;
@@ -257,6 +258,8 @@ pub struct Player {
     /// Wall clock: media time `base` at instant `since` (None while paused).
     base: f64,
     since: Option<Instant>,
+    /// The time a `pair::Pair` told the player; its own clock is out of use then.
+    driven: Option<f64>,
     /// Show the next frame even while paused (after a seek or frame step).
     want_frame: bool,
     /// Active drag in progress (paused): show the cached frame for `scrub_time`.
@@ -346,6 +349,7 @@ impl Player {
             paused: false,
             base: 0.0,
             since: None,
+            driven: None,
             want_frame: true,
             scrubbing: false,
             scrub_time: 0.0,
@@ -426,10 +430,58 @@ impl Player {
     }
 
     fn clock(&self) -> f64 {
-        self.base
-            + self
-                .since
-                .map_or(0.0, |since| since.elapsed().as_secs_f64())
+        self.driven.unwrap_or_else(|| {
+            self.base
+                + self
+                    .since
+                    .map_or(0.0, |since| since.elapsed().as_secs_f64())
+        })
+    }
+
+    /// Follow someone else's clock from now on: it is `time`, which may lie
+    /// before the video's start or past its end. The audio plays only while
+    /// `sounding`; it never moves the clock.
+    pub(crate) fn drive(&mut self, time: f64, paused: bool, sounding: bool) {
+        if self.paused && !paused {
+            // Watching doesn't need the drag cache; don't hold its memory.
+            lock(&self.shared.cache).clear();
+        }
+        self.paused = paused;
+        self.driven = Some(time);
+        let silent = !sounding || self.buffering;
+        self.shared.audio.paused.store(silent, Relaxed);
+    }
+
+    /// Whether a driven player can keep up with its clock. One that ran dry
+    /// (`resuming`) must first have its queue filled again, so playback
+    /// doesn't stop and go with every frame.
+    pub(crate) fn is_ready(&self, resuming: bool) -> bool {
+        if self.want_frame || self.buffering {
+            return false;
+        }
+        let state = lock(&self.shared.state);
+        let queued = state
+            .frames
+            .iter()
+            .filter(|frame| frame.serial == self.serial)
+            .count();
+        if state.eof {
+            return true;
+        }
+        if resuming {
+            // The decoder also stops ahead of a full queue when it has read
+            // plenty of audio.
+            return queued >= MAX_FRAMES
+                || (queued > 0 && self.shared.audio.queued_secs() > MAX_AUDIO_SECS);
+        }
+        let fps = self.info.as_ref().map_or(30.0, |info| info.fps);
+        queued > 0 || self.clock() < self.frame_pts + 1.5 / fps
+    }
+
+    /// Where the audio output is in the file, while it has audio to play.
+    pub(crate) fn audio_time(&self) -> Option<f64> {
+        let audio = &self.shared.audio;
+        (self.stream.is_some() && audio.queued.load(Relaxed) > 0).then(|| audio.pos())
     }
 
     fn set_clock(&mut self, time: f64) {
