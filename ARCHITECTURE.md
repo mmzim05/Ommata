@@ -40,8 +40,10 @@ thumbnails, and hands finished frames to a `Screen` (a trait defined in
 - `vaapi`: VA-API hardware decoding and the DMA-BUF export.
 - `grain`: AV1 film grain parameters.
 - `subtitle`, `waveform`, `preview`: the other streams.
+- `pair`: two players on one clock, with an offset between them, for compare mode.
+- `sync`: finds that offset from the sound or the pictures of the two files.
 
-May depend on: `ommata-core`, FFmpeg, `cpal`, `emath`. Must not depend on egui or wgpu.
+May depend on: `ommata-core`, FFmpeg, `cpal`, `cross_correlate`, `emath`. Must not depend on egui or wgpu.
 
 ## ommata-render
 
@@ -73,7 +75,7 @@ May depend on: `ommata-core`, egui. Must not depend on the player or the rendere
 ## ommata (the binary)
 
 `src/app/` wires the crates together: `mod.rs` holds the state and the update loop,
-and one module each for the file listing, saving, editing, input, the canvas, the
+and one module each for the file listing, saving, editing, input, the canvas, compare mode, the
 bars, the dialogs, the timeline and the settings pages. `desktop`, `media` and
 `update` handle the desktop environment, media keys and self-update.
 

@@ -96,6 +96,18 @@ random (every file once before any comes again). `Esc` or `F5` stops it. In Sett
 **Slideshow**, set the order, how long a photo stays, and whether to hide the top bar and
 the progress bar while it runs.
 
+### Compare
+
+Press `F6` (or the compare button in the top bar) and pick a second photo or video to see it
+beside the open one. Dropping two files on the window does the same. Scroll and drag to zoom
+and move both together; the link button lets each go its own way.
+
+Two videos play at the same time from one player bar, each from its own start. **Right video
+starts** shifts the right one against the left: drag the number, click it to type seconds, or
+step by a frame with `−` and `+`. **Auto sync** finds the shift itself from the sound of both
+videos, or from how their pictures change when the sound doesn't match. The speaker button
+beside a file's name picks which video you hear. `Esc` or `F6` goes back to the open file.
+
 ### Tags, ratings and colour labels
 
 Sort a shoot as you step through it: one key adds a tag, rates a clip or rejects it, and
@@ -174,8 +186,9 @@ Install your graphics driver's video package, otherwise video decodes on the CPU
 Open a photo or video from your file manager with Ommata, or from a terminal:
 
 ```sh
-ommata photo.jpg        # open a file, with its folder ready to browse
-ommata ~/Pictures/trip  # open a folder
+ommata photo.jpg              # open a file, with its folder ready to browse
+ommata ~/Pictures/trip        # open a folder
+ommata --compare a.mp4 b.mp4  # two photos or videos side by side
 ```
 
 Press `F1` (or `Alt+?`) for Help: a search of the keyboard shortcuts, your version and updates, and
@@ -194,6 +207,7 @@ tag in the tag bar.
 | `Del`         | Move to trash      | `Ctrl+F`, `F11`         | Fullscreen                  |
 | `Ctrl+O`      | Open a file        | `F1`, `Alt+?`           | Help                        |
 | `F2`          | Rename             | `F5`                    | Slideshow, start / stop     |
+|               |                    | `F6`                    | Compare, start / stop       |
 
 | Video            |                           | Photo                 |                            |
 | ---------------- | ------------------------- | --------------------- | -------------------------- |
