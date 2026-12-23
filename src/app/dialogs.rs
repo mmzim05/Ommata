@@ -347,7 +347,7 @@ impl App {
             | update::State::Failed(version, _) => version,
             _ => return,
         };
-        if self.update_card_closed || self.page.is_some() {
+        if self.update_card_closed || self.page.is_some() || self.slideshow.on {
             return;
         }
         let palette = self.theme.palette;

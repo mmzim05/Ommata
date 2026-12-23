@@ -66,7 +66,22 @@ pub struct VideoView {
     previews: HashMap<(u64, i64), TextureHandle>,
 }
 
+/// The last frame of a video, still shown while another video plays.
+pub struct KeptFrame {
+    _cpu: Option<TextureHandle>,
+    _gpu: Option<ScreenTexture>,
+}
+
 impl VideoView {
+    /// Keep the frame on screen as it is; the next one goes to a new texture.
+    pub fn keep_frame(&mut self) -> KeptFrame {
+        self.shown = None;
+        KeptFrame {
+            _cpu: self.cpu_texture.take(),
+            _gpu: self.gpu_texture.take(),
+        }
+    }
+
     /// The texture holding the frame on screen, once one has been drawn.
     pub fn texture(&self) -> Option<TextureId> {
         self.shown

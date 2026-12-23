@@ -12,6 +12,44 @@ impl App {
         })
     }
 
+    /// Make room for `mode`, which is about to open: close the others. The one
+    /// place that keeps them apart.
+    pub(super) fn enter(&mut self, ctx: &egui::Context, mode: Mode) {
+        if mode != Mode::Edit {
+            self.close_edit();
+        }
+        if mode != Mode::Tags {
+            self.tag_bar = false;
+        }
+        if mode != Mode::Slideshow && self.slideshow.on {
+            self.stop_slideshow(ctx, "Slideshow stopped");
+        }
+        if mode != Mode::Compare
+            && let Some(compare) = &mut self.compare
+        {
+            compare.closing = true;
+        }
+    }
+
+    /// Open the edit bar, or close it.
+    pub(super) fn toggle_edit_bar(&mut self, ctx: &egui::Context) {
+        if self.edit_bar {
+            self.close_edit();
+        } else {
+            self.enter(ctx, Mode::Edit);
+            self.edit_bar = true;
+        }
+    }
+
+    /// Close the edit bar and end its tools. A crop is kept, as when the crop
+    /// button ends it.
+    fn close_edit(&mut self) {
+        self.apply_crop();
+        self.markup.cancel();
+        self.markup.on = false;
+        self.edit_bar = false;
+    }
+
     /// Whether drawing is on: the tools are open on a photo that is not being
     /// cropped.
     pub(super) fn annotating(&self) -> bool {
@@ -25,10 +63,6 @@ impl App {
         }
         self.markup.cancel();
         self.markup.on = !self.markup.on;
-        if self.markup.on {
-            // One mode at a time: the tools replace the tag bar.
-            self.tag_bar = false;
-        }
     }
 
     /// Undo or redo the last annotation step of the current photo.
@@ -66,13 +100,14 @@ impl App {
         }
     }
 
-    pub(super) fn start_crop(&mut self) {
+    pub(super) fn start_crop(&mut self, ctx: &egui::Context) {
         let Some(path) = self.current().cloned() else {
             return;
         };
         if self.current_kind() != Some(Kind::Image) {
             return;
         }
+        self.enter(ctx, Mode::Edit);
         self.markup.on = false;
         self.markup.cancel();
         let edit = self.edits.entry(path).or_default();

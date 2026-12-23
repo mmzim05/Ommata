@@ -267,7 +267,11 @@ impl App {
 
     /// Previous and next buttons over the open file.
     pub(super) fn step_arrows(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        if self.folder.files.len() < 2 || self.crop.is_some() || self.page.is_some() {
+        if self.folder.files.len() < 2
+            || self.crop.is_some()
+            || self.page.is_some()
+            || self.slideshow.on
+        {
             return;
         }
         if let Some(delta) = nav_arrows(ui, rect, "viewer") {

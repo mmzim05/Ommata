@@ -185,7 +185,7 @@ pub(super) struct Compare {
     pub(super) resume: Option<(f64, bool)>,
     /// Over: it goes at the start of the next frame, since this one may
     /// already draw its textures.
-    closing: bool,
+    pub(super) closing: bool,
     /// Another file took the screen: there is nothing to go back to.
     abandoned: bool,
 }
@@ -434,17 +434,12 @@ impl App {
             self.notify(ctx, "Only two photos or two videos can be compared");
             return;
         }
-        // One mode at a time.
+        self.enter(ctx, Mode::Compare);
         if self.trim_mode {
             self.toggle_trim(ctx);
         }
-        self.slideshow.stop();
-        self.crop = None;
-        self.markup.cancel();
-        self.markup.on = false;
-        self.edit_bar = false;
-        self.tag_bar = false;
         self.rename = None;
+        self.time_entry = None;
         self.drag = None;
         self.resume_after_drag = None;
 
@@ -582,6 +577,7 @@ impl App {
                 | Action::Previous
                 | Action::Next
                 | Action::Compare
+                | Action::Slideshow
                 | Action::QuickTag(_)
                 | Action::Rate(_)
                 | Action::Reject

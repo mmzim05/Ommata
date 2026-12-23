@@ -99,8 +99,9 @@ impl App {
             }
         }
         // Typing that no key took starts a tag: the tag bar opens with the
-        // text in its field, and typing carries on there.
-        if !handled && self.current().is_some() && self.crop.is_none() {
+        // text in its field, and typing carries on there. Not in a slideshow,
+        // which a stray key must not end.
+        if !handled && self.current().is_some() && self.crop.is_none() && !self.slideshow.on {
             let typed: String = ctx.input(|input| {
                 input
                     .events
@@ -120,9 +121,7 @@ impl App {
                 menu.focus = true;
                 menu.input.push_str(&typed);
             } else {
-                self.tag_bar = true;
-                self.markup.on = false;
-                self.focus_tag_input = true;
+                self.open_tag_bar(ctx);
                 self.tag_input.push_str(&typed);
             }
         }
@@ -253,6 +252,24 @@ impl App {
             return;
         }
         let has_file = self.current().is_some();
+        // What needs controls or the window's own size ends the slideshow, which
+        // has neither (crop and tags do so in `enter`). It holds fullscreen, so the key to leave that
+        // leaves the slideshow.
+        if self.slideshow.on {
+            match action {
+                Action::Fullscreen => {
+                    self.stop_slideshow(ctx, "Slideshow stopped");
+                    return;
+                }
+                Action::Trim
+                | Action::TrimStart
+                | Action::TrimEnd
+                | Action::JumpToTime
+                | Action::Compare
+                | Action::Rename => self.stop_slideshow(ctx, "Slideshow stopped"),
+                _ => {}
+            }
+        }
         match action {
             Action::QuickTag(index) if has_file => self.toggle_quick_tag(ctx, usize::from(index)),
             Action::Rate(stars) if has_file => self.rate(ctx, stars as i8),
@@ -261,7 +278,7 @@ impl App {
                 let label = tags::LABELS[usize::from(index)].0;
                 self.set_label(ctx, label);
             }
-            Action::TagBar if has_file => self.toggle_tag_bar(),
+            Action::TagBar if has_file => self.toggle_tag_bar(ctx),
             Action::CopyTags if has_file => self.copy_tags(ctx),
             Action::PasteTags if has_file => self.paste_tags(ctx, false),
             Action::PasteTagsReplace if has_file => self.paste_tags(ctx, true),
@@ -320,7 +337,7 @@ impl App {
             Action::Trash => self.ask_trash(ctx),
             Action::Rename => self.start_rename(),
             Action::Crop if self.crop.is_some() => self.apply_crop(),
-            Action::Crop => self.start_crop(),
+            Action::Crop => self.start_crop(ctx),
             Action::RotateRight => self.rotate(true),
             Action::RotateLeft => self.rotate(false),
             Action::Flip => self.flip(),

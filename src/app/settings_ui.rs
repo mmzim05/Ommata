@@ -197,13 +197,35 @@ pub(super) fn settings_ui(
             });
             hint(ui, "A video plays to its end before the next file.");
             ui.add_space(10.0);
-            ui.label(egui::RichText::new("While it runs").strong());
-            hand(ui.checkbox(&mut settings.slideshow_hide_top, "Hide the top bar"));
-            hand(ui.checkbox(
-                &mut settings.slideshow_hide_progress,
-                "Hide the progress bar",
-            ));
-            hint(ui, "Esc or F5 stops the slideshow.");
+            ui.label(egui::RichText::new("Transition").strong());
+            ui.horizontal(|ui| {
+                for (transition, name) in SlideshowTransition::ALL {
+                    hand(ui.selectable_value(&mut settings.slideshow_transition, transition, name));
+                }
+            });
+            let takes_time = settings.slideshow_transition != SlideshowTransition::Cut;
+            ui.add_enabled_ui(takes_time, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("It takes");
+                    ui.add(
+                        egui::Slider::new(&mut settings.slideshow_transition_seconds, 0.2..=5.0)
+                            .suffix(" s")
+                            .max_decimals(1),
+                    );
+                });
+            });
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new("Background").strong());
+            ui.horizontal(|ui| {
+                ui.label("Colour around the picture");
+                let button = ui.color_edit_button_srgb(&mut settings.slideshow_background);
+                hand(button);
+            });
+            ui.add_space(10.0);
+            hint(
+                ui,
+                "To leave, press Esc, or move the pointer to the top for a close button.",
+            );
         }
         SettingsTab::Keybinds => {}
     }

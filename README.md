@@ -93,9 +93,12 @@ can't be annotated.
 Press `F5` (or the play button in the top bar) to run a slideshow over the folder's photos
 and videos, from the open file. Each photo stays up for a set time, and a video plays to
 its end before the next file. The order is sequential (by date modified, round and round) or
-random (every file once before any comes again). `Esc` or `F5` stops it. In Settings, under
-**Slideshow**, set the order, how long a photo stays, and whether to hide the top bar and
-the progress bar while it runs.
+random (every file once before any comes again).
+
+It fills the screen and hides the bars. To leave, press `Esc` or `F5`, or move the pointer to
+the top of the window and click the button that appears; the window goes back to how it was. In
+Settings, under **Slideshow**, set the order, how long a photo stays, the transition (cut, fade,
+slide or random) and its time, and the background colour.
 
 ### Compare
 
@@ -108,7 +111,8 @@ starts** shifts the right one against the left: drag the number, click it to typ
 step by a frame with `−` and `+`. **Auto sync** finds the shift itself from the sound of both
 videos, or from how their pictures change when the sound doesn't match. It looks at a few short samples first, so it says within seconds when two videos
 have nothing in common; the shift then stays as it was. **Stop syncing** ends a search. The speaker button
-beside a file's name picks which video you hear. `Esc` or `F6` goes back to the open file.
+beside a file's name picks which video you hear. `Esc` or `F6` goes back to the open file, and `F5`
+leaves for a slideshow that starts at the left one.
 
 `←` `→` move the side under the pointer to the next file of its folder, and `Ctrl+←`
 `Ctrl+→` move both sides at once; a setting swaps the two. Two videos then start over from
