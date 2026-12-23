@@ -19,6 +19,10 @@ impl App {
     }
 
     pub(super) fn toggle_markup(&mut self) {
+        // Leaving the crop tool keeps the crop, as the crop button does.
+        if self.crop.is_some() {
+            self.apply_crop();
+        }
         self.markup.cancel();
         self.markup.on = !self.markup.on;
         if self.markup.on {
@@ -54,7 +58,10 @@ impl App {
         let layer = self.layers.get(&path);
         let can_undo = layer.is_some_and(Layer::can_undo);
         let can_redo = layer.is_some_and(Layer::can_redo);
-        if let Some(command) = self.markup.bar(ui, can_undo, can_redo) {
+        if let Some(command) = self
+            .markup
+            .bar(ui, can_undo, can_redo, self.settings.tool_labels)
+        {
             self.step_annotations(ui.ctx(), command);
         }
     }

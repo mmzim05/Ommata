@@ -29,7 +29,8 @@ use ommata_ui::settings::{Settings, SlideshowOrder};
 use ommata_ui::tags::{self, Filter};
 use ommata_ui::theme::{Theme, lerp};
 use ommata_ui::widgets::{
-    ICON_SIZE, Icon, filled_button, focus_ring, hand, icon, icon_button, icon_toggle, paint_icon,
+    ICON_SIZE, Icon, filled_button, focus_ring, hand, icon, icon_button, icon_toggle, label_button,
+    paint_icon,
 };
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -67,6 +67,10 @@ pub(super) fn settings_ui(
                 ui,
                 "Asks GitHub for the newest version number; nothing else is sent.",
             );
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new("Annotation tools").strong());
+            hand(ui.checkbox(&mut settings.tool_labels, "Show text next to the icons"));
+            hint(ui, "Off shows only icons; hover one for its name.");
         }
         SettingsTab::Tags => {
             ui.label(egui::RichText::new("Quick tags").strong());

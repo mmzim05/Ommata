@@ -2,10 +2,6 @@
 
 use super::*;
 
-/// Width of the edit bar while the annotation tools are open (less in a narrow
-/// window).
-const ANNOTATION_BAR_WIDTH: f32 = 620.0;
-
 impl App {
     /// The top bar; returns its bottom edge, or `None` with no file open.
     pub(super) fn top_bar(&mut self, ctx: &egui::Context, opacity: f32) -> Option<f32> {
@@ -103,7 +99,9 @@ impl App {
 
     /// The edit bar, just under the top bar at `top`: the tools that change
     /// the current file (rotate, flip, crop and annotate for a photo, rotate
-    /// and trim for a video, trim for audio).
+    /// and trim for a video, trim for audio). While drawing, the annotate
+    /// button stays and the annotation tools flow on after it and wrap, so no
+    /// part of the bar stands empty.
     pub(super) fn edit_bar(&mut self, ctx: &egui::Context, top: f32, opacity: f32) {
         if self.edit_bar_extent() == 0.0 {
             return;
@@ -115,58 +113,56 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);
                 bar_frame(&palette).show(ui, |ui| {
-                    // Rows wrap inside the window instead of running off it.
+                    // Items wrap inside the window instead of running off it.
                     let room = ctx.content_rect().width() - 2.0 * BAR_MARGIN - 40.0;
-                    ui.set_max_width(room);
                     if self.annotating() {
-                        // One width and centred rows: the edit icons stay
-                        // where they are whatever the tool.
-                        ui.set_width(room.min(ANNOTATION_BAR_WIDTH));
-                    }
-                    // Centred only while the tools are open: otherwise the
-                    // bar is as wide as the icons and sits in the middle.
-                    let align = if self.annotating() {
-                        egui::Align::Center
-                    } else {
-                        egui::Align::Min
-                    };
-                    ui.with_layout(egui::Layout::top_down(align), |ui| {
-                        let annotating = self.annotating();
-                        let icons = |ui: &mut egui::Ui| match kind {
-                            Some(Kind::Image) => {
-                                let tips = self.edit_tips();
-                                let cropping = self.crop.is_some();
-                                let action = crop_ui::edit_buttons(ui, &tips.as_ref(), cropping);
-                                self.run_edit(action);
-                                if self.can_annotate() {
-                                    let tip = "Annotate: draw, write arrows and shapes";
-                                    if icon_toggle(ui, Icon::Markup, self.annotating(), tip)
-                                        .clicked()
-                                    {
-                                        self.toggle_markup();
-                                    }
-                                }
-                            }
-                            Some(Kind::Video | Kind::Audio) => {
-                                if kind == Some(Kind::Video) {
-                                    let tips = self.edit_tips();
-                                    let action = crop_ui::rotate_buttons(ui, &tips.as_ref());
-                                    self.run_edit(action);
-                                }
-                                self.trim_button(ctx, ui);
-                            }
-                            None => {}
-                        };
-                        if annotating {
-                            markup::row(ui, icons);
+                        let widest = markup::Markup::bar_width(self.settings.tool_labels);
+                        ui.set_max_width(room.min(widest));
+                        markup::themed(ui);
+                        ui.horizontal_wrapped(|ui| {
+                            self.edit_icons(ctx, ui, kind);
+                            ui.separator();
                             self.annotation_bar(ui);
-                        } else {
-                            ui.horizontal(icons);
-                        }
-                    });
+                        });
+                    } else {
+                        ui.set_max_width(room);
+                        ui.horizontal(|ui| self.edit_icons(ctx, ui, kind));
+                    }
                 });
             });
         self.edit_bar_height = shown.response.rect.height();
+    }
+
+    /// The buttons of the edit bar for a file of `kind`.
+    fn edit_icons(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, kind: Option<Kind>) {
+        match kind {
+            Some(Kind::Image) => {
+                // The tools that change the picture give way to drawing on it.
+                let annotating = self.annotating();
+                if !annotating {
+                    let tips = self.edit_tips();
+                    let cropping = self.crop.is_some();
+                    let action = crop_ui::edit_buttons(ui, &tips.as_ref(), cropping);
+                    self.run_edit(action);
+                }
+                if self.can_annotate() {
+                    let tip = "Annotate: draw, write arrows and shapes";
+                    let label = self.settings.tool_labels.then_some("Annotate");
+                    if label_button(ui, Icon::Markup, label, annotating, tip).clicked() {
+                        self.toggle_markup();
+                    }
+                }
+            }
+            Some(Kind::Video | Kind::Audio) => {
+                if kind == Some(Kind::Video) {
+                    let tips = self.edit_tips();
+                    let action = crop_ui::rotate_buttons(ui, &tips.as_ref());
+                    self.run_edit(action);
+                }
+                self.trim_button(ctx, ui);
+            }
+            None => {}
+        }
     }
 
     /// Show or hide the tag bar; shown, its field takes the cursor.

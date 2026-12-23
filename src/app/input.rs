@@ -163,7 +163,9 @@ impl App {
         let plain = modifiers.is_none();
         match key {
             Key::Escape => {
-                if self.slideshow.on {
+                if egui::Popup::is_any_open(ctx) {
+                    // It closes the open list, and only that.
+                } else if self.slideshow.on {
                     self.toggle_slideshow(ctx);
                 } else if self.crop.is_some() {
                     self.crop = None;

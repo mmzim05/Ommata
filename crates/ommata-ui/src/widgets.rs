@@ -2,7 +2,9 @@
 //! icon buttons, the pointing-hand cursor and the keyboard focus ring.
 
 use crate::theme::{Palette, lerp};
-use egui::{self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Vec2, vec2};
+use egui::{
+    self, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, Vec2, pos2, vec2,
+};
 
 /// Show the pointing hand over a clickable widget egui leaves at the arrow.
 pub fn hand(response: egui::Response) -> egui::Response {
@@ -53,7 +55,7 @@ pub enum Icon {
     Subtitles,
     /// A screen with a play triangle: the slideshow.
     Slideshow,
-    /// A scribbled line ending in an arrowhead: the annotation tools.
+    /// A pen nib: the annotation tools.
     Markup,
     /// A pencil: the freehand tool.
     Pencil,
@@ -62,10 +64,13 @@ pub enum Icon {
     LineTool,
     /// A square and a circle.
     ShapeTool,
-    /// An eraser block: removes whole marks.
+    /// An eraser block: rubs out part of a mark.
     Eraser,
-    /// A dashed circle, the brush that rubs out part of a mark.
-    Rub,
+    /// A cross over a mark: removes a whole mark.
+    ObjectEraser,
+    /// A hooked arrow back, and forward.
+    Undo,
+    Redo,
 }
 
 /// Icons are drawn as vector paths: no icon font to ship, crisp at any scale.
@@ -99,6 +104,168 @@ pub fn icon_button(
     paint_icon(ui.painter(), icon, rect.center(), color);
     focus_ring(ui, &response);
     hand(response).on_hover_text(tip)
+}
+
+/// Width of the arrow that opens a button's list.
+const ARROW_WIDTH: f32 = 12.0;
+/// The gap between an icon button's icon and its text.
+const LABEL_GAP: f32 = 8.0;
+
+/// How a button with a list behaves.
+pub struct ListButton<'a> {
+    /// Text beside the icon, when the user wants labels.
+    pub label: Option<&'a str>,
+    pub selected: bool,
+    pub tip: &'a str,
+    /// A click anywhere on the button opens the list (a choice of a value).
+    /// Otherwise only its arrow does, and a click elsewhere is the button's
+    /// own (a tool to pick).
+    pub whole: bool,
+}
+
+/// Icon button with its `label` beside it, when given.
+pub fn label_button(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    label: Option<&str>,
+    selected: bool,
+    tip: &str,
+) -> egui::Response {
+    let paint = |painter: &egui::Painter, center, color| paint_icon(painter, icon, center, color);
+    hand(draw_button(ui, paint, label, selected, false)).on_hover_text(tip)
+}
+
+/// A button with a list under it: the arrow, or a right click anywhere on the
+/// button, opens `list`. Returns whether the button itself was clicked.
+pub fn list_button(
+    ui: &mut egui::Ui,
+    paint: impl FnOnce(&egui::Painter, Pos2, Color32),
+    button: ListButton,
+    list: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let response = draw_button(ui, paint, button.label, button.selected, true);
+    let response = hand(response).on_hover_text(button.tip);
+    let on_arrow = response
+        .interact_pointer_pos()
+        .is_some_and(|pos| pos.x >= response.rect.right() - ARROW_WIDTH);
+    let opens = response.clicked() && (button.whole || on_arrow);
+    let command = if response.secondary_clicked() {
+        Some(egui::SetOpenCommand::Bool(true))
+    } else {
+        opens.then_some(egui::SetOpenCommand::Toggle)
+    };
+    egui::Popup::menu(&response).open_memory(command).show(list);
+    response.clicked() && !opens
+}
+
+/// One entry of a button's list: an icon and its text, lit while `selected`.
+pub fn icon_item(
+    ui: &mut egui::Ui,
+    paint: impl FnOnce(&egui::Painter, Pos2, Color32),
+    text: &str,
+    selected: bool,
+) -> egui::Response {
+    let galley = ui.painter().layout_no_wrap(
+        text.to_owned(),
+        egui::TextStyle::Button.resolve(ui.style()),
+        Color32::PLACEHOLDER,
+    );
+    // Every entry as wide as the widest, which the list learns as it draws.
+    let need = ICON_SIZE + galley.size().x + 2.0 * LABEL_GAP;
+    let id = ui.scope_id().with("entry width");
+    let known: f32 = ui.data(|data| data.get_temp(id)).unwrap_or(0.0);
+    if need > known {
+        ui.data_mut(|data| data.insert_temp(id, need));
+        ui.ctx().request_repaint();
+    }
+    let width = need.max(known);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, ICON_SIZE), Sense::click());
+    let visuals = ui.style().interact(&response);
+    if selected {
+        let fill = ui.visuals().selection.bg_fill;
+        ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(6), visuals.weak_bg_fill);
+    }
+    let color = visuals.fg_stroke.color;
+    paint(
+        ui.painter(),
+        pos2(rect.left() + ICON_SIZE / 2.0, rect.center().y),
+        color,
+    );
+    let at = pos2(
+        rect.left() + ICON_SIZE,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    ui.painter().galley(at, galley, color);
+    hand(response)
+}
+
+/// The button of an icon, its optional text and optional arrow.
+fn draw_button(
+    ui: &mut egui::Ui,
+    paint: impl FnOnce(&egui::Painter, Pos2, Color32),
+    label: Option<&str>,
+    selected: bool,
+    arrow: bool,
+) -> egui::Response {
+    let galley = label.map(|text| {
+        ui.painter().layout_no_wrap(
+            text.to_owned(),
+            egui::TextStyle::Button.resolve(ui.style()),
+            Color32::PLACEHOLDER,
+        )
+    });
+    let text_width = galley
+        .as_ref()
+        .map_or(0.0, |galley| galley.size().x + LABEL_GAP);
+    let arrow_width = if arrow { ARROW_WIDTH } else { 0.0 };
+    let size = vec2(ICON_SIZE + text_width + arrow_width, ICON_SIZE);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let visuals = ui.style().interact(&response);
+    if selected {
+        let fill = ui.visuals().selection.bg_fill;
+        ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(8), visuals.weak_bg_fill);
+    }
+    let color = visuals.fg_stroke.color;
+    paint(
+        ui.painter(),
+        pos2(rect.left() + ICON_SIZE / 2.0, rect.center().y),
+        color,
+    );
+    if let Some(galley) = galley {
+        let at = pos2(
+            rect.left() + ICON_SIZE - 4.0,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        ui.painter().galley(at, galley, color);
+    }
+    if arrow {
+        let weak = if response.hovered() {
+            color
+        } else {
+            ui.visuals().weak_text_color()
+        };
+        let center = pos2(
+            rect.right() - ARROW_WIDTH / 2.0 - 1.0,
+            rect.center().y + 5.0,
+        );
+        ui.painter().add(Shape::convex_polygon(
+            vec![
+                center + vec2(-3.0, -1.5),
+                center + vec2(3.0, -1.5),
+                center + vec2(0.0, 2.0),
+            ],
+            weak,
+            Stroke::NONE,
+        ));
+    }
+    focus_ring(ui, &response);
+    response
 }
 
 /// Draw `icon` centred on `center`, about 16 px across.
@@ -188,24 +355,20 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Colo
             painter.line_segment([at(-3.3, 6.4), at(-6.4, 3.3)], stroke);
         }
         Icon::Markup => {
-            let curve: Vec<Pos2> = (0..=16)
-                .map(|i| {
-                    let x = -7.0 + 12.0 * i as f32 / 16.0;
-                    at(x, 2.0 + 3.5 * (i as f32 * 0.8).sin())
-                })
-                .collect();
-            let end = curve[curve.len() - 1];
-            painter.add(Shape::line(curve, stroke));
-            painter.add(Shape::convex_polygon(
+            // A pen nib, the mark of drawing tools.
+            painter.add(Shape::closed_line(
                 vec![
-                    end + vec2(2.0, -4.0),
-                    end + vec2(5.5, 0.5),
-                    end + vec2(1.0, 3.5),
+                    at(0.0, 8.0),
+                    at(-5.0, 1.0),
+                    at(-3.0, -5.0),
+                    at(3.0, -5.0),
+                    at(5.0, 1.0),
                 ],
-                color,
-                Stroke::NONE,
+                stroke,
             ));
-            painter.circle_filled(at(-5.0, -5.0), 1.6, color);
+            painter.line_segment([at(0.0, 8.0), at(0.0, -0.5)], stroke);
+            painter.circle_filled(at(0.0, -1.5), 1.5, color);
+            painter.line_segment([at(-4.0, -7.5), at(4.0, -7.5)], stroke);
         }
         Icon::Highlighter => {
             // A slanted marker over the line it drew.
@@ -224,11 +387,11 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Colo
             );
         }
         Icon::LineTool => {
-            painter.line_segment([at(-7.0, 7.0), at(4.0, -4.0)], stroke);
-            painter.add(Shape::convex_polygon(
-                vec![at(7.5, -7.5), at(1.5, -6.0), at(6.0, -1.5)],
-                color,
-                Stroke::NONE,
+            // A diagonal arrow with an open head, as other drawing apps have.
+            painter.line_segment([at(-6.5, 6.5), at(6.5, -6.5)], stroke);
+            painter.add(Shape::line(
+                vec![at(-0.5, -7.0), at(7.0, -7.0), at(7.0, 0.5)],
+                stroke,
             ));
         }
         Icon::ShapeTool => {
@@ -241,26 +404,52 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Colo
             painter.circle_stroke(at(3.0, 3.0), 5.0, stroke);
         }
         Icon::Eraser => {
+            // The eraser block every drawing app has, tilted, with its band.
             painter.add(Shape::closed_line(
-                vec![at(-7.0, 2.0), at(0.0, -6.0), at(7.0, 1.0), at(0.0, 8.0)],
+                vec![at(-7.5, 2.0), at(-0.5, -6.5), at(7.0, -0.5), at(0.0, 8.0)],
                 stroke,
             ));
-            painter.line_segment([at(-3.2, 5.0), at(3.4, -1.8)], stroke);
-            painter.line_segment([at(-1.0, 8.0), at(7.5, 8.0)], Stroke::new(1.2, color));
+            painter.line_segment([at(-3.5, 5.5), at(3.0, -2.5)], stroke);
+            painter.line_segment([at(-3.0, 8.0), at(7.5, 8.0)], Stroke::new(1.2, color));
         }
-        Icon::Rub => {
-            painter.add(Shape::dashed_line(
-                &(0..=24)
+        Icon::ObjectEraser => {
+            // A scribble with a cross beside it: the whole mark goes.
+            painter.add(Shape::line(
+                (0..=10)
                     .map(|i| {
-                        let angle = std::f32::consts::TAU * i as f32 / 24.0;
-                        at(angle.cos() * 6.5, angle.sin() * 6.5)
+                        at(
+                            -8.0 + 11.0 * i as f32 / 10.0,
+                            4.0 + 3.0 * (i as f32 * 1.3).sin(),
+                        )
                     })
-                    .collect::<Vec<_>>(),
+                    .collect(),
                 stroke,
-                2.5,
-                2.0,
             ));
-            painter.circle_filled(at(0.0, 0.0), 1.4, color);
+            painter.line_segment([at(2.0, -7.5), at(8.0, -1.5)], stroke);
+            painter.line_segment([at(8.0, -7.5), at(2.0, -1.5)], stroke);
+        }
+        Icon::Undo | Icon::Redo => {
+            // A hooked arrow: out along the top, round the end, back below.
+            let side = if matches!(icon, Icon::Undo) {
+                1.0
+            } else {
+                -1.0
+            };
+            let mut path = vec![at(-5.0 * side, -4.0), at(2.0 * side, -4.0)];
+            path.extend((0..=8).map(|i| {
+                let angle = -std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 8.0;
+                at((2.0 + 4.0 * angle.cos()) * side, 4.0 * angle.sin())
+            }));
+            path.push(at(-3.0 * side, 4.0));
+            painter.add(Shape::line(path, stroke));
+            painter.add(Shape::line(
+                vec![
+                    at(-2.0 * side, -7.5),
+                    at(-5.5 * side, -4.0),
+                    at(-2.0 * side, -0.5),
+                ],
+                stroke,
+            ));
         }
         Icon::Slideshow => {
             painter.rect_stroke(
