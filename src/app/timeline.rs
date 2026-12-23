@@ -9,6 +9,9 @@ pub(super) struct Wave<'a> {
     pub(super) min: f32,
     pub(super) max: f32,
     pub(super) filled: bool,
+    /// The waveform is still being scanned: `levels` is empty and the bar
+    /// shows a sweep instead.
+    pub(super) loading: bool,
 }
 
 /// Height of the seek bar: taller when it shows a waveform.
@@ -229,6 +232,9 @@ pub(super) fn timeline(
                 painter.rect_filled(bar, CornerRadius::same(1), color_at(x));
             }
         }
+        if wave.loading {
+            loading_sweep(ui, track, base, palette.accent);
+        }
         shade_clipped();
         trim_handles(7.0, height, palette.fg);
         painter.rect_filled(
@@ -252,6 +258,31 @@ pub(super) fn timeline(
         palette.fg,
     );
     (action, hover)
+}
+
+/// Seconds a loading sweep takes to cross the bar.
+const SWEEP_SECS: f64 = 1.4;
+
+/// The bar while its waveform is scanned: the plain track, with a soft light
+/// moving along it.
+fn loading_sweep(ui: &egui::Ui, track: Rect, base: Color32, accent: Color32) {
+    let painter = ui.painter().with_clip_rect(track);
+    painter.rect_filled(track, CornerRadius::same(2), base);
+    let span = track.width() * 0.3;
+    let phase = (ui.input(|input| input.time) / SWEEP_SECS).fract() as f32;
+    let head = track.left() - span + (track.width() + span) * phase;
+    let mut mesh = Mesh::default();
+    for (offset, strength) in [(0.0, 0.0), (0.5, 1.0), (1.0, 0.0)] {
+        let color = accent.gamma_multiply(strength);
+        mesh.colored_vertex(pos2(head + span * offset, track.top()), color);
+        mesh.colored_vertex(pos2(head + span * offset, track.bottom()), color);
+    }
+    for first in [0, 2] {
+        mesh.add_triangle(first, first + 1, first + 2);
+        mesh.add_triangle(first + 1, first + 3, first + 2);
+    }
+    painter.add(Shape::mesh(mesh));
+    ui.ctx().request_repaint();
 }
 
 pub(super) const WAVE_STEP: f32 = 3.0;

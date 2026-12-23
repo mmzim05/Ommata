@@ -491,23 +491,10 @@ impl App {
         let timeline_width = (width - 24.0 - others).max(40.0);
         let step = wave_step(ctx.pixels_per_point());
         let columns = ((timeline_width - 12.0) / step).max(1.0) as usize;
-        let scanning = self
-            .wave
-            .as_ref()
-            .is_some_and(|(_, waveform)| !waveform.done.load(Relaxed));
         let levels = self.wave_columns(columns, duration).map(<[f32]>::to_vec);
-        // A waveform from the cache sweeps in from the left, easing out; one
-        // still being scanned is drawn as it grows, with no sweep.
+        // A finished waveform sweeps in from the left, easing out.
         let levels = levels.map(|mut levels| {
-            let started = *self.wave_reveal.get_or_insert_with(|| {
-                let reveal = Duration::from_secs_f32(WAVE_REVEAL_SECS);
-                let now = Instant::now();
-                if scanning {
-                    now.checked_sub(reveal).unwrap_or(now)
-                } else {
-                    now
-                }
-            });
+            let started = *self.wave_reveal.get_or_insert_with(Instant::now);
             let progress = (started.elapsed().as_secs_f32() / WAVE_REVEAL_SECS).min(1.0);
             if progress < 1.0 {
                 let eased = 1.0 - (1.0 - progress).powi(2);
@@ -517,15 +504,25 @@ impl App {
             levels
         });
         let settings = self.settings.clone();
-        let wave = levels
-            .as_deref()
-            .filter(|_| settings.waveform)
-            .map(|levels| Wave {
-                levels,
-                min: settings.wave_min,
-                max: settings.wave_max,
-                filled: settings.wave_filled,
-            });
+        // Until the scan is done the bar keeps the waveform's height and
+        // shows that it is loading.
+        let loading = settings.waveform
+            && self
+                .wave
+                .as_ref()
+                .is_some_and(|(_, waveform)| !waveform.done.load(Relaxed));
+        let wave = match levels.as_deref().filter(|_| settings.waveform) {
+            Some(levels) => Some(levels),
+            None if loading => Some(&[][..]),
+            None => None,
+        }
+        .map(|levels| Wave {
+            levels,
+            min: settings.wave_min,
+            max: settings.wave_max,
+            filled: settings.wave_filled,
+            loading,
+        });
         let mute_tip = self.tip("Mute", Action::Mute);
         let subtitles_tip = self.tip("Subtitles", Action::Subtitles);
         // Seek-bar thumbnails come turned as the file asks; add the user's turn.

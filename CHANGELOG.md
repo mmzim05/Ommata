@@ -9,6 +9,11 @@ the new version.
 
 ## [Unreleased]
 
+### Changed
+
+- While a waveform is being scanned the seek bar shows a moving light, and the waveform appears
+  once it is complete, instead of filling in patches (#63).
+
 ### Added
 
 - Black bars baked in beside the picture (a 4:3 show in a 16:9 frame) are cropped away, as
