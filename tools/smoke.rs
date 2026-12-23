@@ -7,6 +7,7 @@
 //! `src/app/mod.rs` so it can reach the app's state.
 
 use super::*;
+use ommata_player::pair::Side;
 
 /// A folder of three photos, removed when dropped.
 struct Folder(PathBuf);
@@ -285,33 +286,89 @@ fn opening_another_file_offers_to_compare_it() {
     let ctx = egui::Context::default();
     let creation = eframe::CreationContext::_new_kittest(ctx.clone());
     let mut app = App::new(&creation, Loader::new(), None);
-    app.settings.compare_offer = true;
     app.open_and_offer(&ctx, &a);
-    assert_eq!(app.compare_offer, None, "nothing was open before");
+    assert!(app.compare_offer.is_none(), "nothing was open before");
     app.open_and_offer(&ctx, &a);
-    assert_eq!(app.compare_offer, None, "it is the same file");
+    assert!(app.compare_offer.is_none(), "it is the same file");
 
+    // The compare key takes the offer.
     app.open_and_offer(&ctx, &b);
     settle(&mut app, &ctx);
-    let before = app.compare_offer.clone().expect("an offer");
-    app.start_compare(&ctx, &before);
+    app.run(&ctx, Action::Compare);
     let compare = app.compare.as_ref().expect("comparing");
     assert_eq!(compare.paths, [b.clone(), a.clone()], "new left, old right");
-    assert_eq!(app.compare_offer, None);
+    assert!(app.compare_offer.is_none());
 
-    // Moving on takes the offer away, and it can be turned off.
+    // Moving on takes the offer away, and so does time.
     app.open_and_offer(&ctx, &a);
     app.open_and_offer(&ctx, &b);
-    assert!(app.compare_offer.is_some());
+    assert!(app.compare_offered(&ctx));
+    settle(&mut app, &ctx);
     app.step(&ctx, 1);
     settle(&mut app, &ctx);
-    app.compare_offer_off = true;
-    app.open_and_offer(&ctx, &a);
-    assert_eq!(app.compare_offer, None);
-    app.compare_offer_off = false;
-    app.settings.compare_offer = false;
-    app.open_and_offer(&ctx, &b);
-    assert_eq!(app.compare_offer, None);
+    assert!(!app.compare_offered(&ctx));
+    let offered = app.current().cloned().expect("a file is open");
+    app.open_and_offer(&ctx, if offered == a { &b } else { &a });
+    let time = |ctx: &egui::Context| ctx.input(|input| input.time);
+    let started = time(&ctx);
+    pump(&mut app, &ctx, |app| app.compare_offer.is_none());
+    assert!(app.compare_offer.is_none(), "the button stopped flashing");
+    assert!(time(&ctx) - started > 2.5);
+}
+
+#[test]
+fn each_side_of_a_comparison_has_its_own_tags() {
+    let folder = Folder::new();
+    let [a, b, c] = ["a.png", "b.png", "c.png"].map(|name| folder.0.join(name));
+    // From elsewhere, with a tag the folder scan doesn't know of.
+    let elsewhere = Folder::new();
+    let other = elsewhere.0.join("a.png");
+    let tagged = |tag: &str| Meta {
+        tags: [tag.to_string()].into(),
+        ..Meta::default()
+    };
+    sidecar::write(&other, &tagged("old")).unwrap();
+    let ctx = egui::Context::default();
+    let creation = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&creation, Loader::new(), None);
+    app.open_path(&ctx, &a);
+    app.start_compare(&ctx, &other);
+    settle(&mut app, &ctx);
+    let type_for = |app: &mut App, side: Option<Side>| {
+        app.compare.as_mut().expect("comparing").typing = side;
+    };
+
+    type_for(&mut app, Some(Side::Right));
+    app.run(&ctx, Action::Rate(4));
+    type_for(&mut app, Some(Side::Left));
+    app.edit_meta(&ctx, |meta| {
+        meta.tags.insert("left".into());
+    });
+    assert_eq!(sidecar::read(&a), tagged("left"));
+    let right = sidecar::read(&other);
+    assert_eq!((right.rating, right.tags), (4, tagged("old").tags));
+
+    // The menus open one by one and stay with their side.
+    app.run(&ctx, Action::TagBar);
+    let open = |app: &App| {
+        let compare = app.compare.as_ref().expect("comparing");
+        compare.tags.each_ref().map(|menu| menu.open)
+    };
+    assert_eq!(open(&app), [true, false]);
+    app.step_sides(&ctx, 1, &[Side::Left]);
+    assert_eq!(open(&app), [true, false]);
+    assert_eq!(app.tagged(&ctx), Some(b.clone()));
+    app.run(&ctx, Action::Rate(2));
+    assert_eq!(sidecar::read(&b).rating, 2);
+    assert_eq!(sidecar::read(&a).rating, 0);
+    assert_eq!(sidecar::read(&c), Meta::default());
+
+    // Esc closes the menus before it leaves.
+    app.mode_key(&ctx, Key::Escape, egui::Modifiers::NONE);
+    assert_eq!(open(&app), [false, false]);
+    app.mode_key(&ctx, Key::Escape, egui::Modifiers::NONE);
+    settle(&mut app, &ctx);
+    assert!(app.compare.is_none());
 }
 
 /// Drag the offset between two compared videos with the pointer: the right

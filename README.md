@@ -113,9 +113,13 @@ beside a file's name picks which video you hear. `Esc` or `F6` goes back to the 
 `Ctrl+→` move both sides at once; a setting swaps the two. Two videos then start over from
 their own beginnings.
 
-When you open another photo or video while Ommata runs, a card offers to compare it with the
-one that was open: the new one on the left, the earlier one on the right. Turn the offer off
-until Ommata restarts, or for good (Settings brings it back).
+Move the pointer to the left or right edge of a side for the same previous and next buttons as
+in the viewer; the arrows at the top move both sides. The tag button beside each name opens a
+tag menu for that file only. Tag keys go to the side under the pointer.
+
+When you open another photo or video while Ommata runs, the compare button flashes for three
+seconds. Click it or press `F6` meanwhile to compare the two: the new one on the left, the
+earlier one on the right.
 
 ### Tags, ratings and colour labels
 

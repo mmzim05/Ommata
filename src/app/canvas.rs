@@ -264,42 +264,13 @@ impl App {
         }
     }
 
-    /// Previous and next buttons on the left and right edges, halfway down.
-    /// Each shows only while the pointer is over it, on a dark backing so it
-    /// reads on any picture.
-    pub(super) fn nav_arrows(&mut self, ui: &mut egui::Ui, rect: Rect) {
+    /// Previous and next buttons over the open file.
+    pub(super) fn step_arrows(&mut self, ui: &mut egui::Ui, rect: Rect) {
         if self.folder.files.len() < 2 || self.crop.is_some() || self.page.is_some() {
             return;
         }
-        let ctx = ui.ctx().clone();
-        for (delta, side) in [(-1, rect.left()), (1, rect.right())] {
-            let zone = Rect::from_center_size(
-                pos2(side - delta as f32 * NAV_ZONE.x / 2.0, rect.center().y),
-                NAV_ZONE,
-            );
-            let response = ui
-                .interact(zone, Id::unique(("nav arrow", delta)), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            let shown = ctx.animate_bool_with_time(response.id, response.hovered(), 0.15);
-            if shown > 0.0 {
-                let backing = Rect::from_center_size(zone.center(), vec2(44.0, 88.0));
-                let alpha = |full: f32| (full * shown) as u8;
-                ui.painter()
-                    .rect_filled(backing, 22.0, Color32::from_black_alpha(alpha(150.0)));
-                // A chevron pointing the way it steps.
-                let (center, reach) = (backing.center(), 7.0 * delta as f32);
-                let points = vec![
-                    center + vec2(-reach, -14.0),
-                    center + vec2(reach, 0.0),
-                    center + vec2(-reach, 14.0),
-                ];
-                let color = Color32::from_white_alpha(alpha(235.0));
-                ui.painter()
-                    .add(Shape::line(points, Stroke::new(3.0, color)));
-            }
-            if response.clicked() {
-                self.step(&ctx, delta);
-            }
+        if let Some(delta) = nav_arrows(ui, rect, "viewer") {
+            self.step(&ui.ctx().clone(), delta);
         }
     }
 

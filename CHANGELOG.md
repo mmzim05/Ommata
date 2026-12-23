@@ -21,8 +21,10 @@ the new version.
   `Ctrl` with them moves both sides; a setting swaps the two (#60).
 - Opening a file from the file manager or a terminal while Ommata runs shows it in the
   window that is already open, instead of a second one (#60).
-- Opening another photo or video while Ommata runs offers to compare it with the one that was
-  open. The offer can be turned off until Ommata restarts, or for good (#60).
+- Opening another photo or video while Ommata runs makes the compare button flash for three
+  seconds: click it, or press `F6`, to compare the new file with the one that was open (#69).
+- Each side of a comparison has previous and next buttons and its own tag menu, and two arrows
+  at the top move both sides (#69, #71).
 
 ### Fixed
 

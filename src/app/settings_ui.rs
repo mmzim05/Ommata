@@ -70,10 +70,6 @@ pub(super) fn settings_ui(
             ui.add_space(10.0);
             ui.label(egui::RichText::new("Compare").strong());
             hand(ui.checkbox(
-                &mut settings.compare_offer,
-                "Offer to compare a newly opened file with the one before",
-            ));
-            hand(ui.checkbox(
                 &mut settings.compare_step_both,
                 "Arrow keys move both sides to their next file",
             ));

@@ -15,7 +15,11 @@ const DIVIDER: f32 = 2.0;
 /// The space from the window's edges to the bars.
 const EDGE: f32 = 12.0;
 /// Room left around the middle of the window's top for the compare bar.
-const TOP_BAR_ROOM: f32 = 100.0;
+const TOP_BAR_ROOM: f32 = 116.0;
+/// The buttons beside a file's name and a few letters of it always fit.
+const MIN_NAME_ROOM: f32 = 90.0;
+/// A file's tags show under its name with this much width.
+const SUMMARY_ROOM: f32 = 280.0;
 
 /// `rect` in two equal parts: side by side, or one above the other in a
 /// window taller than wide.
@@ -42,6 +46,18 @@ pub(super) fn side_at(rect: Rect, pointer: Pos2) -> Side {
         Side::Left
     } else {
         Side::Right
+    }
+}
+
+/// The outer corner of `side`'s pane, where its name goes, and which corner of
+/// the name that is.
+fn name_corner(window: Rect, side: Side) -> (Pos2, Align2) {
+    let area = split(window)[side.index()];
+    let beside = area.width() < window.width();
+    if beside && side == Side::Right {
+        (area.right_top() + vec2(-EDGE, EDGE), Align2::RIGHT_TOP)
+    } else {
+        (area.left_top() + vec2(EDGE, EDGE), Align2::LEFT_TOP)
     }
 }
 
@@ -115,6 +131,7 @@ impl App {
         let Some(mut compare) = self.compare.take() else {
             return;
         };
+        let mut step = None;
         for (side, area) in Side::BOTH.into_iter().zip(split(rect)) {
             let id = Id::unique(("compare pane", side.index()));
             let response = ui.interact(area, id, Sense::click_and_drag());
@@ -145,6 +162,13 @@ impl App {
                 Ok(None) => {}
                 Err(message) => centered_text(ui, area, &message, palette.muted),
             }
+            let of = ["left", "right"][side.index()];
+            if compare.can_step(side)
+                && self.page.is_none()
+                && let Some(delta) = nav_arrows(ui, area, of)
+            {
+                step = Some((delta, side));
+            }
         }
         if let Some(videos) = &mut compare.videos {
             refresh_resized(ui.ctx(), videos);
@@ -163,6 +187,9 @@ impl App {
         let color = lerp(palette.surface, palette.fg, 0.2);
         ui.painter().rect_filled(divider, 0.0, color);
         self.compare = Some(compare);
+        if let Some((delta, side)) = step {
+            self.step_sides(ui.ctx(), delta, &[side]);
+        }
     }
 
     /// What `side` shows: a picture, nothing yet, or why there is none.
@@ -226,17 +253,25 @@ impl App {
         };
         let palette = self.theme.palette;
         let window = ctx.content_rect();
-        let areas = split(window);
-        for (side, area) in Side::BOTH.into_iter().zip(areas) {
-            self.pane_name(ctx, &mut compare, side, area, opacity);
+        compare.typing = None;
+        for side in Side::BOTH {
+            let name = self.pane_name(ctx, &mut compare, side, opacity);
+            self.side_tags(ctx, &mut compare, side, name, opacity);
         }
-        let mut leave = false;
+        let (mut leave, mut step) = (false, None);
         egui::Area::new(Id::unique("compare top"))
             .anchor(Align2::CENTER_TOP, vec2(0.0, EDGE))
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);
                 bar_frame(&palette).show(ui, |ui| {
                     ui.horizontal(|ui| {
+                        let steps = Side::BOTH.iter().any(|side| compare.can_step(*side));
+                        if steps && icon(ui, Icon::Previous, "Both to the file before").clicked() {
+                            step = Some(-1);
+                        }
+                        if steps && icon(ui, Icon::Next, "Both to the next file").clicked() {
+                            step = Some(1);
+                        }
                         let tip = "Zoom and move both together";
                         if icon_toggle(ui, Icon::Link, compare.linked, tip).clicked() {
                             compare.toggle_linked();
@@ -275,88 +310,108 @@ impl App {
                 });
         }
         self.compare = Some(compare);
+        if let Some(delta) = step {
+            self.step_sides(ctx, delta, &Side::BOTH);
+        }
         if leave {
             self.toggle_compare(ctx);
         }
     }
 
-    /// A card in the corner after another file was opened, offering to compare
-    /// it with the one open before.
-    pub(super) fn compare_card(&mut self, ctx: &egui::Context) {
-        if self.compare.is_some() || self.page.is_some() {
-            return;
-        }
-        let Some(before) = self.compare_offer.clone() else {
-            return;
+    /// The top bar's compare button. It flashes after a file was opened that
+    /// can be compared with the one before.
+    pub(super) fn compare_button(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        palette: &ommata_ui::theme::Palette,
+    ) {
+        self.compare_offered(ctx);
+        let (text, strength) = match &mut self.compare_offer {
+            Some(offer) => {
+                let name = offer.before.file_name().unwrap_or_default();
+                let name = ellipsize(&name.to_string_lossy(), 32);
+                ctx.request_repaint();
+                (
+                    format!("Compare with {name}"),
+                    offer.strength(ctx.input(|input| input.time)),
+                )
+            }
+            None => ("Compare with another file".into(), 0.0),
         };
-        let palette = self.theme.palette;
-        let offset = if self.player.is_some() { -84.0 } else { -24.0 };
-        let name = before.file_name().unwrap_or_default().to_string_lossy();
-        egui::Area::new(Id::unique("compare card"))
-            .anchor(Align2::LEFT_BOTTOM, vec2(16.0, offset))
-            .show(ctx, |ui| {
-                bar_frame(&palette).show(ui, |ui| {
-                    ui.add_space(4.0);
-                    let title = "Compare with the open file?";
-                    ui.label(egui::RichText::new(title).strong());
-                    let about = format!("{} was open before.", ellipsize(&name, 32));
-                    let about = egui::RichText::new(about).color(palette.muted);
-                    ui.add(egui::Label::new(about).extend());
-                    ui.horizontal(|ui| {
-                        if filled_button(ui, "Compare", palette.accent, &palette).clicked() {
-                            self.start_compare(ctx, &before);
-                        }
-                        if hand(ui.button("Not now")).clicked() {
-                            self.compare_offer = None;
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        if hand(ui.button("Not until restart")).clicked() {
-                            self.compare_offer = None;
-                            self.compare_offer_off = true;
-                        }
-                        let never = hand(ui.button("Never ask"));
-                        if never
-                            .on_hover_text("Settings can turn it on again")
-                            .clicked()
-                        {
-                            self.compare_offer = None;
-                            self.settings.compare_offer = false;
-                            if let Err(error) = self.settings.save() {
-                                self.notify(ctx, format!("Couldn't save settings: {error}"));
-                            }
-                        }
-                    });
-                    ui.add_space(2.0);
-                });
-            });
+        let under = ui.painter().add(Shape::Noop);
+        // Dark on the flash, to stay readable.
+        let color = (strength > 0.0).then(|| lerp(palette.fg, palette.bg, strength));
+        let tip = self.tip(&text, Action::Compare);
+        let button = icon_button(ui, Icon::Compare, false, color, &tip);
+        if strength > 0.0 {
+            let fill = palette.accent.gamma_multiply(strength);
+            ui.painter()
+                .set(under, Shape::rect_filled(button.rect, 8.0, fill));
+        }
+        if button.clicked() {
+            self.toggle_compare(ctx);
+        }
     }
 
-    /// The name of `side`'s file in the outer corner of its pane, with the
-    /// button that lets its sound play.
-    fn pane_name(
-        &self,
+    /// The menu that tags `side`'s file, under its `name`.
+    fn side_tags(
+        &mut self,
         ctx: &egui::Context,
         compare: &mut Compare,
         side: Side,
-        area: Rect,
+        name: Rect,
         opacity: f32,
     ) {
-        let path = &compare.paths[side.index()];
-        let beside = area.width() < ctx.content_rect().width();
-        let (corner, pivot) = if beside && side == Side::Right {
-            (area.right_top() + vec2(-EDGE, EDGE), Align2::RIGHT_TOP)
-        } else {
-            (area.left_top() + vec2(EDGE, EDGE), Align2::LEFT_TOP)
-        };
+        let index = side.index();
+        if !compare.tags[index].open {
+            return;
+        }
+        let window = ctx.content_rect();
+        let pane = split(window)[index];
+        let (corner, pivot) = name_corner(window, side);
+        let area = egui::Area::new(Id::unique(("compare tags", index)))
+            .fixed_pos(pos2(corner.x, name.bottom() + 6.0))
+            .pivot(pivot);
+        let room = pane.width() - EDGE;
+        let path = compare.paths[index].clone();
+        let menu = &mut compare.tags[index];
+        let focus = std::mem::take(&mut menu.focus);
+        let (rect, edit) = self.tag_fields(ctx, area, room, &path, &mut menu.input, focus, opacity);
+        let typing = ctx
+            .memory(|memory| memory.focused())
+            .and_then(|id| ctx.read_response(id))
+            .is_some_and(|field| rect.contains(field.rect.center()));
+        if typing {
+            compare.typing = Some(side);
+        }
+        if edit {
+            compare.edited = side;
+            self.page = Some(Page::Tags);
+        }
+    }
+
+    /// The name of `side`'s file in the outer corner of its pane, with its tags
+    /// and the buttons that let its sound play and tag it. Returns where it is.
+    fn pane_name(
+        &mut self,
+        ctx: &egui::Context,
+        compare: &mut Compare,
+        side: Side,
+        opacity: f32,
+    ) -> Rect {
+        let path = compare.paths[side.index()].clone();
+        let meta = self.meta_of(&path);
+        let palette = self.theme.palette;
+        let (corner, pivot) = name_corner(ctx.content_rect(), side);
         let room = ctx.content_rect().width() / 2.0 - TOP_BAR_ROOM - EDGE - 2.0 * BAR_MARGIN;
         egui::Area::new(Id::unique(("compare name", side.index())))
             .fixed_pos(corner)
             .pivot(pivot)
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);
-                bar_frame(&self.theme.palette).show(ui, |ui| {
-                    ui.set_max_width(room.max(60.0));
+                bar_frame(&palette).show(ui, |ui| {
+                    ui.set_max_width(room.max(MIN_NAME_ROOM));
                     ui.horizontal(|ui| {
                         if let Some(videos) = &mut compare.videos {
                             let heard = videos.pair.heard() == side;
@@ -366,12 +421,30 @@ impl App {
                                 videos.pair.hear(side);
                             }
                         }
+                        let open = compare.tags[side.index()].open;
+                        let tip = self.tip("Tags and rating", Action::TagBar);
+                        if icon_toggle(ui, Icon::Tag, open, &tip).clicked() {
+                            compare.toggle_tags(side);
+                        }
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
                         ui.add(egui::Label::new(name).truncate())
                             .on_hover_text(path.to_string_lossy());
                     });
+                    if room < SUMMARY_ROOM {
+                        return;
+                    }
+                    match tags::summary(ui, &meta, &palette) {
+                        Some(tags::SummaryClick::TagBar) => compare.toggle_tags(side),
+                        Some(tags::SummaryClick::EditTags) => {
+                            compare.edited = side;
+                            self.page = Some(Page::Tags);
+                        }
+                        None => {}
+                    }
                 });
-            });
+            })
+            .response
+            .rect
     }
 
     /// Play, the time, the seek bar over both videos, and the volume.

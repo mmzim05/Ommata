@@ -58,6 +58,9 @@ pub enum Icon {
     /// Two chain links: the two pictures zoom and pan together.
     Link,
     Close,
+    /// Chevrons: the file before and the one after.
+    Previous,
+    Next,
     /// A scribbled line ending in an arrowhead: the annotation tools.
     Markup,
     /// A pencil: the freehand tool.
@@ -303,6 +306,15 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Colo
                     egui::StrokeKind::Middle,
                 );
             }
+        }
+        Icon::Previous | Icon::Next => {
+            let reach = if matches!(icon, Icon::Next) {
+                3.0
+            } else {
+                -3.0
+            };
+            let points = vec![at(-reach, -5.5), at(reach, 0.0), at(-reach, 5.5)];
+            painter.add(Shape::line(points, stroke));
         }
         Icon::Close => {
             for side in [-1.0, 1.0] {
