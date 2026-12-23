@@ -99,8 +99,8 @@ the progress bar while it runs.
 ### Compare
 
 Press `F6` (or the compare button in the top bar) and pick a second photo or video to see it
-beside the open one. Dropping two files on the window does the same. Scroll and drag to zoom
-and move both together; the link button lets each go its own way.
+beside the open one. Under X11, dropping two files on the window does the same. Scroll and
+drag to zoom and move both together; the link button lets each go its own way.
 
 Two videos play at the same time from one player bar, each from its own start. **Right video
 starts** shifts the right one against the left: drag the number, click it to type seconds, or

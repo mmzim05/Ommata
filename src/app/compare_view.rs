@@ -6,6 +6,10 @@ use super::*;
 use ommata_player::pair::{Pair, Side};
 use ommata_player::sync::AutoSync;
 
+/// Where tests find the offset's field.
+#[cfg(test)]
+pub(super) const OFFSET_FIELD: &str = "compare offset field";
+
 /// The line between the two pictures.
 const DIVIDER: f32 = 2.0;
 /// The space from the window's edges to the bars.
@@ -446,6 +450,11 @@ impl App {
                     .update_while_editing(false),
             )
             .on_hover_text("Drag, or click to type seconds");
+        // Where the smoke test drags.
+        #[cfg(test)]
+        ui.ctx().data_mut(|data| {
+            data.insert_temp(Id::unique(OFFSET_FIELD), field.rect);
+        });
         if field.dragged() {
             if field.changed() {
                 self.resume_after_drag.get_or_insert(!pair.paused());

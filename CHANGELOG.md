@@ -12,8 +12,8 @@ the new version.
 ### Added
 
 - Compare two photos or two videos side by side: press `F6`, use the button in the top bar,
-  drop two files on the window, or run `ommata --compare LEFT RIGHT`. Both pictures zoom and
-  move together, or each on its own. Two videos play on one clock, both from their own
+  drop two files on the window (X11 only), or run `ommata --compare LEFT RIGHT`. Both
+  pictures zoom and move together, or each on its own. Two videos play on one clock, both from their own
   start; shift the right one by frames or seconds, or let **Auto sync** line them up by
   their sound, or by their picture when the sound doesn't match (#60).
 - In a comparison, the arrow keys move the side under the pointer to its next file, and

@@ -47,19 +47,25 @@ fn settle(app: &mut App, ctx: &egui::Context) {
     });
 }
 
+/// Draws one frame of `app` with `events` as its input.
+fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+    let mut frame = eframe::Frame::_new_kittest();
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
+        events,
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+    // Nothing paints, so the texture changes are dropped.
+    output.textures_delta.clear();
+}
+
 /// Draws frames of `app`, sleeping between them so background loads finish,
 /// until `done` or two seconds have passed.
 fn pump(app: &mut App, ctx: &egui::Context, mut done: impl FnMut(&App) -> bool) {
-    let mut frame = eframe::Frame::_new_kittest();
     let started = Instant::now();
     loop {
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
-            ..Default::default()
-        };
-        let mut output = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
-        // Nothing paints, so the texture changes are dropped.
-        output.textures_delta.clear();
+        frame(app, ctx, Vec::new());
         if done(app) || started.elapsed() > Duration::from_secs(2) {
             return;
         }
@@ -203,6 +209,7 @@ fn two_videos_compare() {
     let playing = |app: &mut App| app.compared_videos().map_or(0.0, |pair| pair.time());
     pump(&mut app, &ctx, |_| false);
     assert!(playing(&mut app) > 0.3, "{:.3}", playing(&mut app));
+    drag_offset(&mut app, &ctx);
     app.run(&ctx, Action::PlayPause);
     app.run(&ctx, Action::FrameForward);
     settle(&mut app, &ctx);
@@ -305,4 +312,33 @@ fn opening_another_file_offers_to_compare_it() {
     app.settings.compare_offer = false;
     app.open_and_offer(&ctx, &b);
     assert_eq!(app.compare_offer, None);
+}
+
+/// Drag the offset between two compared videos with the pointer: the right
+/// one follows, and both play on when it is let go.
+fn drag_offset(app: &mut App, ctx: &egui::Context) {
+    let field: Rect = ctx
+        .data(|data| data.get_temp(Id::unique(compare_view::OFFSET_FIELD)))
+        .expect("the offset's field shows");
+    let button = |pos: Pos2, pressed: bool| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let start = field.center();
+    let end = start + vec2(100.0, 0.0);
+    frame(app, ctx, vec![egui::Event::PointerMoved(start)]);
+    frame(app, ctx, vec![button(start, true)]);
+    for step in 1..=10 {
+        let pos = start + vec2(10.0 * step as f32, 0.0);
+        frame(app, ctx, vec![egui::Event::PointerMoved(pos)]);
+    }
+    let pair = app.compared_videos().unwrap();
+    assert!(pair.offset() > 1.0, "dragged to {:.3}", pair.offset());
+    assert!(pair.paused(), "a drag shows still frames");
+    frame(app, ctx, vec![button(end, false)]);
+    frame(app, ctx, Vec::new());
+    let pair = app.compared_videos().unwrap();
+    assert!(pair.offset() > 1.0 && !pair.paused(), "plays on");
 }
