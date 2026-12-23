@@ -314,6 +314,11 @@ pub struct App {
     slideshow: Slideshow,
     /// The comparison of the open file with another, while it is on screen.
     compare: Option<Compare>,
+    /// The file that was open before the current one, while a card offers to
+    /// compare the two.
+    compare_offer: Option<PathBuf>,
+    /// The offer was turned off until Ommata restarts.
+    compare_offer_off: bool,
     /// The Open dialog while it is up: it runs on its own thread so the window
     /// keeps answering the compositor (a blocked one shows "not responding").
     open_choice: Option<(Receiver<Option<PathBuf>>, OpenFor)>,
@@ -484,6 +489,8 @@ impl App {
             markup: Markup::default(),
             slideshow: Slideshow::default(),
             compare: None,
+            compare_offer: None,
+            compare_offer_off: false,
             open_choice: None,
             trims: HashMap::new(),
             trim_mode: false,
@@ -721,12 +728,14 @@ impl eframe::App for App {
                 .filter(|path| !path.as_os_str().is_empty())
                 .collect()
         });
-        if let Some(path) = dropped.first() {
-            self.open_path(&ctx, path);
-        }
-        // Two files dropped together are compared.
-        if let [_, other] = dropped.as_slice() {
-            self.start_compare(&ctx, other);
+        match dropped.as_slice() {
+            // Two files dropped together are compared.
+            [path, other] => {
+                self.open_path(&ctx, path);
+                self.start_compare(&ctx, other);
+            }
+            [path, ..] => self.open_and_offer(&ctx, path),
+            [] => {}
         }
         self.keys(&ctx);
 
@@ -847,6 +856,7 @@ impl eframe::App for App {
             }
         }
         self.update_card(&ctx);
+        self.compare_card(&ctx);
         self.toast(&ctx);
         self.quit_dialog(&ctx);
         self.trash_dialog(&ctx);

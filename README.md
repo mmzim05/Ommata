@@ -108,6 +108,14 @@ step by a frame with `−` and `+`. **Auto sync** finds the shift itself from th
 videos, or from how their pictures change when the sound doesn't match. The speaker button
 beside a file's name picks which video you hear. `Esc` or `F6` goes back to the open file.
 
+`←` `→` move the side under the pointer to the next file of its folder, and `Ctrl+←`
+`Ctrl+→` move both sides at once; a setting swaps the two. Two videos then start over from
+their own beginnings.
+
+When you open another photo or video into the window, a card offers to compare it with the
+one that was open: the new one on the left, the earlier one on the right. Turn the offer off
+until Ommata restarts, or for good (Settings brings it back).
+
 ### Tags, ratings and colour labels
 
 Sort a shoot as you step through it: one key adds a tag, rates a clip or rejects it, and

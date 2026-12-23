@@ -185,6 +185,14 @@ impl App {
                 }
             }
             Key::Enter if plain && self.crop.is_some() => self.apply_crop(),
+            // The arrows alone move one side or both, as Settings says; with
+            // Ctrl, the other way.
+            Key::ArrowLeft | Key::ArrowRight
+                if self.compare.is_some() && modifiers.command_only() =>
+            {
+                let delta = if key == Key::ArrowLeft { -1 } else { 1 };
+                self.step_compare(ctx, delta, !self.settings.compare_step_both);
+            }
             // Ctrl+Z undoes a step while drawing (see `Action::Revert`).
             Key::Z if self.annotating() && modifiers.command && modifiers.shift => {
                 self.step_annotations(ctx, markup::Command::Redo);
@@ -339,7 +347,11 @@ impl App {
             position: player.position,
         });
         // Two videos compared show as the open one.
-        let open = self.current().map(|path| title(path)).unwrap_or_default();
+        let open = self
+            .compare
+            .as_ref()
+            .map(|compare| title(&compare.paths[0]))
+            .unwrap_or_default();
         if let Some(pair) = self.compared_videos() {
             now = Some(media::Now {
                 title: open,

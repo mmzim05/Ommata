@@ -128,6 +128,9 @@ pub(super) struct Videos {
 /// The open file (left) beside another.
 pub(super) struct Compare {
     pub(super) paths: [PathBuf; 2],
+    /// The files each side steps through: those of its folder of the same
+    /// kind.
+    files: [Vec<PathBuf>; 2],
     /// `None` for photos, which the app's own image slots hold.
     pub(super) videos: Option<Videos>,
     pub(super) views: [PaneView; 2],
@@ -136,10 +139,21 @@ pub(super) struct Compare {
     /// Where the pictures were last drawn, for zooming with keys.
     pub(super) panes: [Option<Pane>; 2],
     /// Where the open video was and whether it was paused, to go back to.
-    resume: Option<(f64, bool)>,
+    pub(super) resume: Option<(f64, bool)>,
     /// Over: it goes at the start of the next frame, since this one may
     /// already draw its textures.
     closing: bool,
+    /// Another file took the screen: there is nothing to go back to.
+    abandoned: bool,
+}
+
+/// The file `delta` places on from `path` in `files`, round and round.
+/// `None` when there is no other.
+fn stepped(files: &[PathBuf], path: &Path, delta: isize) -> Option<PathBuf> {
+    let count = files.len() as isize;
+    let at = files.iter().position(|file| file == path)? as isize;
+    let next = &files[(at + delta).rem_euclid(count) as usize];
+    (next != path).then(|| next.clone())
 }
 
 impl Compare {
@@ -209,6 +223,82 @@ impl App {
         }
     }
 
+    /// Open a file into the window, and offer to compare it with the one it
+    /// replaces.
+    pub(super) fn open_and_offer(&mut self, ctx: &egui::Context, path: &Path) {
+        let before = self.current().cloned();
+        self.open_path(ctx, path);
+        let asking = self.settings.compare_offer && !self.compare_offer_off;
+        self.compare_offer = before.filter(|before| {
+            asking
+                && self.can_compare()
+                && self.current() != Some(before)
+                && library::kind(before) == self.current_kind()
+        });
+    }
+
+    /// The files a side showing `path` steps through: the open folder's, as
+    /// filtered, or those beside a file from elsewhere.
+    fn files_beside(&self, path: &Path) -> Vec<PathBuf> {
+        let mut files = if self.folder.files.iter().any(|file| file == path) {
+            self.folder.files.clone()
+        } else {
+            library::siblings(path)
+        };
+        let kind = library::kind(path);
+        files.retain(|file| library::kind(file) == kind);
+        files
+    }
+
+    /// Move the side under the pointer, or `both`, to its next file (`delta`
+    /// 1) or the one before (-1). Videos start over from their beginnings.
+    pub(super) fn step_compare(&mut self, ctx: &egui::Context, delta: isize, both: bool) {
+        let pointer = ctx.input(|input| input.pointer.latest_pos());
+        let under = pointer.map_or(Side::Left, |pointer| {
+            compare_view::side_at(ctx.content_rect(), pointer)
+        });
+        let use_gpu = self.use_gpu();
+        let Some(compare) = &mut self.compare else {
+            return;
+        };
+        for side in Side::BOTH {
+            if !both && side != under {
+                continue;
+            }
+            let index = side.index();
+            let Some(path) = stepped(&compare.files[index], &compare.paths[index], delta) else {
+                continue;
+            };
+            compare.panes[index] = None;
+            if let Some(videos) = &mut compare.videos {
+                let player = Player::open(path.clone(), &screen::waker(ctx), use_gpu);
+                videos.pair.replace(side, player);
+                videos.screens[index] = VideoView::default();
+                videos.targets[index] = None;
+                videos.sync = None;
+            }
+            compare.paths[index] = path;
+        }
+        // Only the photos on screen and those near the open file stay loaded.
+        let photos = compare.videos.is_none().then(|| compare.paths.clone());
+        if let Some(photos) = photos {
+            let keep = self.neighbourhood();
+            self.images
+                .retain(|image, _| keep.contains(image) || photos.contains(image));
+            self.load_photos(&photos);
+        }
+    }
+
+    /// Start loading the photos that aren't yet.
+    fn load_photos(&mut self, paths: &[PathBuf]) {
+        for path in paths {
+            if !self.images.contains_key(path) {
+                self.images.insert(path.clone(), Slot::Loading);
+                self.loader.spawn(path.clone());
+            }
+        }
+    }
+
     /// Show the open file beside the one at `path`.
     pub(super) fn start_compare(&mut self, ctx: &egui::Context, path: &Path) {
         let Some(current) = self.current().cloned() else {
@@ -233,7 +323,12 @@ impl App {
         self.drag = None;
         self.resume_after_drag = None;
 
-        let paths = [current, path.to_path_buf()];
+        self.compare_offer = None;
+
+        // As the folder lists files, so stepping finds its place in it.
+        let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let paths = [current, path];
+        let files = paths.each_ref().map(|path| self.files_beside(path));
         let mut resume = self.compare.take().and_then(|compare| compare.resume);
         let videos = (kind == Some(Kind::Video)).then(|| {
             let use_gpu = self.use_gpu();
@@ -255,21 +350,18 @@ impl App {
             }
         });
         if videos.is_none() {
-            for path in &paths {
-                if !self.images.contains_key(path) {
-                    self.images.insert(path.clone(), Slot::Loading);
-                    self.loader.spawn(path.clone());
-                }
-            }
+            self.load_photos(&paths);
         }
         self.compare = Some(Compare {
             paths,
+            files,
             videos,
             views: Default::default(),
             linked: true,
             panes: [None; 2],
             resume,
             closing: false,
+            abandoned: false,
         });
         self.sync_waveform(ctx);
     }
@@ -279,7 +371,7 @@ impl App {
     pub(super) fn abandon_compare(&mut self) {
         if let Some(compare) = &mut self.compare {
             compare.closing = true;
-            compare.resume = None;
+            compare.abandoned = true;
         }
     }
 
@@ -290,9 +382,18 @@ impl App {
         };
         self.drag = None;
         self.resume_after_drag = None;
+        // The left side stepped on to another file: that one is open now.
+        let left = &compare.paths[0];
+        if !compare.abandoned
+            && self.current() != Some(left)
+            && let Some(index) = self.folder.files.iter().position(|file| file == left)
+        {
+            self.go(ctx, index);
+            return;
+        }
         let keep = self.neighbourhood();
         self.images.retain(|image, _| keep.contains(image));
-        if compare.resume.is_some() {
+        if compare.resume.is_some() && !compare.abandoned {
             self.start_loads(ctx);
             self.resume(compare.resume);
         }
@@ -346,6 +447,8 @@ impl App {
                 | Action::Help
                 | Action::Open
                 | Action::Quit
+                | Action::Previous
+                | Action::Next
                 | Action::Compare,
                 _,
             ) => return false,
@@ -382,6 +485,17 @@ mod tests {
 
     fn assert_near(left: Pos2, right: Pos2) {
         assert!((left - right).length() < 0.01, "{left:?} and {right:?}");
+    }
+
+    #[test]
+    fn stepping_goes_round_the_files() {
+        let files: Vec<PathBuf> = ["a", "b", "c"].map(PathBuf::from).to_vec();
+        let step = |path: &str, delta| stepped(&files, Path::new(path), delta);
+        assert_eq!(step("a", 1), Some("b".into()));
+        assert_eq!(step("c", 1), Some("a".into()));
+        assert_eq!(step("a", -1), Some("c".into()));
+        assert_eq!(step("elsewhere", 1), None);
+        assert_eq!(stepped(&files[..1], Path::new("a"), 1), None);
     }
 
     #[test]

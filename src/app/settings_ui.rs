@@ -67,6 +67,20 @@ pub(super) fn settings_ui(
                 ui,
                 "Asks GitHub for the newest version number; nothing else is sent.",
             );
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new("Compare").strong());
+            hand(ui.checkbox(
+                &mut settings.compare_offer,
+                "Offer to compare a newly opened file with the one before",
+            ));
+            hand(ui.checkbox(
+                &mut settings.compare_step_both,
+                "Arrow keys move both sides to their next file",
+            ));
+            hint(
+                ui,
+                "Otherwise only the side under the pointer. Ctrl+arrow does the other.",
+            );
         }
         SettingsTab::Tags => {
             ui.label(egui::RichText::new("Quick tags").strong());

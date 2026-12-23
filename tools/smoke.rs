@@ -8,14 +8,21 @@
 
 use super::*;
 
-/// A folder of two photos, removed when dropped.
+/// A folder of three photos, removed when dropped.
 struct Folder(PathBuf);
 
 impl Folder {
     fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("ommata-smoke-{}", std::process::id()));
+        // Tests run side by side: each has its own folder.
+        static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let name = format!(
+            "ommata-smoke-{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Relaxed)
+        );
+        let dir = std::env::temp_dir().join(name);
         std::fs::create_dir_all(&dir).unwrap();
-        for name in ["a.png", "b.png"] {
+        for name in ["a.png", "b.png", "c.png"] {
             let image = image::RgbaImage::from_fn(96, 64, |x, y| {
                 image::Rgba([(x * 2) as u8, (y * 3) as u8, 128, 255])
             });
@@ -143,7 +150,7 @@ fn comparing_photos_closes_other_modes_and_returns_to_the_open_one() {
     // Actions on the open file do nothing here; the view's keys work.
     for action in [
         Action::RotateRight,
-        Action::Next,
+        Action::Last,
         Action::TagBar,
         Action::Slideshow,
         Action::ZoomIn,
@@ -186,7 +193,10 @@ fn two_videos_compare() {
     let creation = eframe::CreationContext::_new_kittest(ctx.clone());
     let mut app = App::new(&creation, Loader::new(), None);
     app.open_path(&ctx, &left);
-    pump(&mut app, &ctx, |app| app.drawn.is_some());
+    pump(&mut app, &ctx, |app| {
+        let player = app.player.as_ref().map(|(_, player)| player);
+        player.is_some_and(|player| player.position > 0.5)
+    });
 
     app.start_compare(&ctx, &right);
     assert!(app.player.is_none(), "the open video has one player only");
@@ -198,7 +208,101 @@ fn two_videos_compare() {
     settle(&mut app, &ctx);
     assert!(app.compared_videos().unwrap().paused());
 
+    app.compared_videos().unwrap().seek(1.0);
+
+    // Leaving goes back to where the open video was.
+    let before = app.compare.as_ref().and_then(|compare| compare.resume);
+    let (position, _) = before.expect("the video was open");
+    assert!(position > 0.5);
     app.run(&ctx, Action::Compare);
     settle(&mut app, &ctx);
-    assert!(app.compare.is_none() && app.player.is_some());
+    assert!(app.compare.is_none());
+    let (_, player) = app.player.as_ref().expect("the open video is back");
+    assert!(player.position >= position, "{}", player.position);
+
+    // A side moved to another file starts the pair over.
+    app.start_compare(&ctx, &right);
+    pump(&mut app, &ctx, |_| false);
+    app.compared_videos().unwrap().set_offset(1.0);
+    app.step_compare(&ctx, 1, true);
+    assert_eq!(app.compared_videos().unwrap().offset(), 0.0);
+    pump(&mut app, &ctx, |_| false);
+    assert!(playing(&mut app) > 0.3, "{:.3}", playing(&mut app));
+}
+
+#[test]
+fn stepping_in_a_comparison_moves_one_side_or_both() {
+    let folder = Folder::new();
+    let [a, b, c] = ["a.png", "b.png", "c.png"].map(|name| folder.0.join(name));
+    let ctx = egui::Context::default();
+    let creation = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&creation, Loader::new(), None);
+    app.open_path(&ctx, &a);
+    app.start_compare(&ctx, &b);
+    settle(&mut app, &ctx);
+    let paths = |app: &App| app.compare.as_ref().map(|compare| compare.paths.clone());
+
+    // With no pointer in the window, the left side moves.
+    app.run(&ctx, Action::Next);
+    assert_eq!(paths(&app), Some([b.clone(), b.clone()]));
+    app.step_compare(&ctx, 1, true);
+    assert_eq!(paths(&app), Some([c.clone(), c.clone()]));
+    app.step_compare(&ctx, -1, true);
+    assert_eq!(paths(&app), Some([b.clone(), b.clone()]));
+    pump(&mut app, &ctx, |app| {
+        app.compare
+            .as_ref()
+            .is_some_and(|compare| compare.panes.iter().all(Option::is_some))
+    });
+    let compare = app.compare.as_ref().unwrap();
+    assert!(compare.panes.iter().all(Option::is_some), "both show");
+
+    // Leaving opens what the left side shows by then.
+    app.run(&ctx, Action::Compare);
+    settle(&mut app, &ctx);
+    assert_eq!(app.current(), Some(&b));
+
+    // Another file opened meanwhile stays open, whatever the left side shows.
+    app.start_compare(&ctx, &a);
+    app.step_compare(&ctx, 1, true);
+    app.open_path(&ctx, &a);
+    settle(&mut app, &ctx);
+    assert!(app.compare.is_none());
+    assert_eq!(app.current(), Some(&a));
+}
+
+#[test]
+fn opening_another_file_offers_to_compare_it() {
+    let folder = Folder::new();
+    let (a, b) = (folder.0.join("a.png"), folder.0.join("b.png"));
+    let ctx = egui::Context::default();
+    let creation = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&creation, Loader::new(), None);
+    app.settings.compare_offer = true;
+    app.open_and_offer(&ctx, &a);
+    assert_eq!(app.compare_offer, None, "nothing was open before");
+    app.open_and_offer(&ctx, &a);
+    assert_eq!(app.compare_offer, None, "it is the same file");
+
+    app.open_and_offer(&ctx, &b);
+    settle(&mut app, &ctx);
+    let before = app.compare_offer.clone().expect("an offer");
+    app.start_compare(&ctx, &before);
+    let compare = app.compare.as_ref().expect("comparing");
+    assert_eq!(compare.paths, [b.clone(), a.clone()], "new left, old right");
+    assert_eq!(app.compare_offer, None);
+
+    // Moving on takes the offer away, and it can be turned off.
+    app.open_and_offer(&ctx, &a);
+    app.open_and_offer(&ctx, &b);
+    assert!(app.compare_offer.is_some());
+    app.step(&ctx, 1);
+    settle(&mut app, &ctx);
+    app.compare_offer_off = true;
+    app.open_and_offer(&ctx, &a);
+    assert_eq!(app.compare_offer, None);
+    app.compare_offer_off = false;
+    app.settings.compare_offer = false;
+    app.open_and_offer(&ctx, &b);
+    assert_eq!(app.compare_offer, None);
 }

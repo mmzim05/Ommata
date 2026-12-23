@@ -609,7 +609,13 @@ impl Player {
             self.scrubbing = false;
             lock(&self.shared.drag).active = false;
         }
-        self.send_seek(time.clamp(0.0, self.duration().max(0.0)), exact);
+        // The length isn't known before the file is open.
+        let end = if self.info.is_some() {
+            self.duration().max(0.0)
+        } else {
+            f64::INFINITY
+        };
+        self.send_seek(time.clamp(0.0, end), exact);
         self.want_frame = true;
     }
 

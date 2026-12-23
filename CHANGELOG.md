@@ -16,9 +16,14 @@ the new version.
   move together, or each on its own. Two videos play on one clock, both from their own
   start; shift the right one by frames or seconds, or let **Auto sync** line them up by
   their sound, or by their picture when the sound doesn't match (#60).
+- In a comparison, the arrow keys move the side under the pointer to its next file, and
+  `Ctrl` with them moves both sides; a setting swaps the two (#60).
+- Opening another photo or video into the window offers to compare it with the one that was
+  open. The offer can be turned off until Ommata restarts, or for good (#60).
 
 ### Fixed
 
+- Renaming the open video no longer sends it back to its start.
 - VC-1 videos no longer play all green on NVIDIA: the NVIDIA VA-API driver returns blank
   surfaces for VC-1, so those streams decode on the GPU through NVDEC instead (#56). The
   FFmpeg build now needs the nv-codec-headers, which `scripts/build-ffmpeg.sh` fetches.

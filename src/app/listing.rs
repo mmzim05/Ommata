@@ -273,6 +273,7 @@ impl App {
     pub(super) fn go(&mut self, ctx: &egui::Context, index: usize) {
         // Another file on screen ends a comparison.
         self.abandon_compare();
+        self.compare_offer = None;
         if self.folder.files.is_empty() {
             self.player = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Title("Ommata".into()));
@@ -405,6 +406,7 @@ impl App {
 
     pub(super) fn step(&mut self, ctx: &egui::Context, delta: isize) {
         if self.compare.is_some() {
+            self.step_compare(ctx, delta, self.settings.compare_step_both);
             return;
         }
         self.folder.last_step = delta.signum();

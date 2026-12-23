@@ -103,6 +103,14 @@ impl Pair {
         }
     }
 
+    /// Show another video on `side`. Both start over from their own start: an
+    /// offset says nothing about a different video.
+    pub fn replace(&mut self, side: Side, player: Player) {
+        self.players[side.index()] = player;
+        self.offset = 0.0;
+        self.seek(0.0);
+    }
+
     pub fn player(&self, side: Side) -> &Player {
         &self.players[side.index()]
     }

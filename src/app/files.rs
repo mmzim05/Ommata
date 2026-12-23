@@ -404,7 +404,7 @@ impl App {
             Ok(choice) => {
                 self.open_choice = None;
                 match (choice, purpose) {
-                    (Some(path), OpenFor::Viewing) => self.open_path(ctx, &path),
+                    (Some(path), OpenFor::Viewing) => self.open_and_offer(ctx, &path),
                     (Some(path), OpenFor::Compare) => self.start_compare(ctx, &path),
                     (None, _) => {}
                 }

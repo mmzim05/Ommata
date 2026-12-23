@@ -31,6 +31,16 @@ fn split(rect: Rect) -> [Rect; 2] {
     }
 }
 
+/// The side `pointer` is over in a window of `rect`.
+pub(super) fn side_at(rect: Rect, pointer: Pos2) -> Side {
+    let [left, _] = split(rect);
+    if left.contains(pointer) {
+        Side::Left
+    } else {
+        Side::Right
+    }
+}
+
 /// A picture ready to draw: its size, and its shape once placed.
 struct Picture {
     size: Vec2,
@@ -266,6 +276,58 @@ impl App {
         }
     }
 
+    /// A card in the corner after another file was opened, offering to compare
+    /// it with the one open before.
+    pub(super) fn compare_card(&mut self, ctx: &egui::Context) {
+        if self.compare.is_some() || self.page.is_some() {
+            return;
+        }
+        let Some(before) = self.compare_offer.clone() else {
+            return;
+        };
+        let palette = self.theme.palette;
+        let offset = if self.player.is_some() { -84.0 } else { -24.0 };
+        let name = before.file_name().unwrap_or_default().to_string_lossy();
+        egui::Area::new(Id::unique("compare card"))
+            .anchor(Align2::LEFT_BOTTOM, vec2(16.0, offset))
+            .show(ctx, |ui| {
+                bar_frame(&palette).show(ui, |ui| {
+                    ui.add_space(4.0);
+                    let title = "Compare with the open file?";
+                    ui.label(egui::RichText::new(title).strong());
+                    let about = format!("{} was open before.", ellipsize(&name, 32));
+                    let about = egui::RichText::new(about).color(palette.muted);
+                    ui.add(egui::Label::new(about).extend());
+                    ui.horizontal(|ui| {
+                        if filled_button(ui, "Compare", palette.accent, &palette).clicked() {
+                            self.start_compare(ctx, &before);
+                        }
+                        if hand(ui.button("Not now")).clicked() {
+                            self.compare_offer = None;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if hand(ui.button("Not until restart")).clicked() {
+                            self.compare_offer = None;
+                            self.compare_offer_off = true;
+                        }
+                        let never = hand(ui.button("Never ask"));
+                        if never
+                            .on_hover_text("Settings can turn it on again")
+                            .clicked()
+                        {
+                            self.compare_offer = None;
+                            self.settings.compare_offer = false;
+                            if let Err(error) = self.settings.save() {
+                                self.notify(ctx, format!("Couldn't save settings: {error}"));
+                            }
+                        }
+                    });
+                    ui.add_space(2.0);
+                });
+            });
+    }
+
     /// The name of `side`'s file in the outer corner of its pane, with the
     /// button that lets its sound play.
     fn pane_name(
@@ -437,6 +499,16 @@ fn sync_button(ui: &mut egui::Ui, videos: &mut Videos, paths: &[PathBuf; 2], use
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pointer_picks_the_side_it_is_over() {
+        let wide = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0));
+        assert_eq!(side_at(wide, pos2(10.0, 590.0)), Side::Left);
+        assert_eq!(side_at(wide, pos2(900.0, 10.0)), Side::Right);
+        let tall = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 1000.0));
+        assert_eq!(side_at(tall, pos2(590.0, 10.0)), Side::Left);
+        assert_eq!(side_at(tall, pos2(10.0, 900.0)), Side::Right);
+    }
 
     #[test]
     fn the_panes_are_equal_and_follow_the_windows_shape() {
