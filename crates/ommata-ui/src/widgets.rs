@@ -53,6 +53,8 @@ pub enum Icon {
     Subtitles,
     /// A screen with a play triangle: the slideshow.
     Slideshow,
+    /// A pencil about to write on a square: the edit tools.
+    Edit,
     /// A pen nib: the annotation tools.
     Markup,
     /// A pencil: the freehand tool.
@@ -104,31 +106,9 @@ pub fn icon_button(
     hand(response).on_hover_text(tip)
 }
 
-/// Like `icon_toggle`, with a word in place of the icon.
-pub fn text_toggle(ui: &mut egui::Ui, text: &str, selected: bool, tip: &str) -> egui::Response {
-    let galley = label_galley(ui, text);
-    let size = vec2(galley.size().x + 2.0 * LABEL_GAP, ICON_SIZE);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, text)
-    });
-    let visuals = ui.style().interact(&response);
-    if selected {
-        let fill = ui.visuals().selection.bg_fill;
-        ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
-    } else if response.hovered() {
-        ui.painter()
-            .rect_filled(rect, CornerRadius::same(8), visuals.weak_bg_fill);
-    }
-    let at = rect.center() - galley.size() / 2.0;
-    ui.painter().galley(at, galley, visuals.fg_stroke.color);
-    focus_ring(ui, &response);
-    hand(response).on_hover_text(tip)
-}
-
 /// Width of the arrow that opens a button's list.
 const ARROW_WIDTH: f32 = 12.0;
-/// The gap between a button's icon and its text, and beside a text alone.
+/// The gap between a button's icon and its text.
 const LABEL_GAP: f32 = 8.0;
 
 /// How a button with a list behaves.
@@ -387,6 +367,29 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Colo
             ];
             painter.add(Shape::closed_line(outline, stroke));
             painter.line_segment([at(-3.3, 6.4), at(-6.4, 3.3)], stroke);
+        }
+        Icon::Edit => {
+            // The square is open at the corner the pencil comes in from.
+            painter.add(Shape::line(
+                vec![
+                    at(-0.5, -6.0),
+                    at(-7.0, -6.0),
+                    at(-7.0, 7.5),
+                    at(6.5, 7.5),
+                    at(6.5, 1.0),
+                ],
+                stroke,
+            ));
+            painter.add(Shape::closed_line(
+                vec![
+                    at(-2.5, 3.0),
+                    at(-1.8, -0.4),
+                    at(5.4, -7.6),
+                    at(8.1, -4.9),
+                    at(0.9, 2.3),
+                ],
+                stroke,
+            ));
         }
         Icon::Markup => {
             // A pen nib, the mark of drawing tools.
