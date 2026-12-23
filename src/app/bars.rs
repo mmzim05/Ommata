@@ -405,7 +405,7 @@ impl App {
             }
             return;
         }
-        if kind.is_some() && icon_toggle(ui, Icon::Edit, self.edit_bar, "Edit").clicked() {
+        if kind.is_some() && text_toggle(ui, "Edit", self.edit_bar, "Edit").clicked() {
             self.edit_bar = !self.edit_bar;
         }
         if self.folder.files.len() > 1 {

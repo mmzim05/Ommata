@@ -36,8 +36,6 @@ pub enum Icon {
     RotateRight,
     Flip,
     Crop,
-    /// A pencil: the edit tools.
-    Edit,
     Trash,
     Fullscreen,
     ExitFullscreen,
@@ -106,9 +104,31 @@ pub fn icon_button(
     hand(response).on_hover_text(tip)
 }
 
+/// Like `icon_toggle`, with a word in place of the icon.
+pub fn text_toggle(ui: &mut egui::Ui, text: &str, selected: bool, tip: &str) -> egui::Response {
+    let galley = label_galley(ui, text);
+    let size = vec2(galley.size().x + 2.0 * LABEL_GAP, ICON_SIZE);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), selected, text)
+    });
+    let visuals = ui.style().interact(&response);
+    if selected {
+        let fill = ui.visuals().selection.bg_fill;
+        ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(8), visuals.weak_bg_fill);
+    }
+    let at = rect.center() - galley.size() / 2.0;
+    ui.painter().galley(at, galley, visuals.fg_stroke.color);
+    focus_ring(ui, &response);
+    hand(response).on_hover_text(tip)
+}
+
 /// Width of the arrow that opens a button's list.
 const ARROW_WIDTH: f32 = 12.0;
-/// The gap between an icon button's icon and its text.
+/// The gap between a button's icon and its text, and beside a text alone.
 const LABEL_GAP: f32 = 8.0;
 
 /// How a button with a list behaves.
@@ -356,7 +376,7 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Colo
                 stroke,
             ));
         }
-        Icon::Edit | Icon::Pencil => {
+        Icon::Pencil => {
             // A pencil on the diagonal, with the line where its tip begins.
             let outline = vec![
                 at(-7.0, 7.0),
