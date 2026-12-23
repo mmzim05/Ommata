@@ -507,7 +507,8 @@ pub fn bar(
 ) -> (bool, bool) {
     let before = meta.clone();
     let mut edit = false;
-    ui.horizontal(|ui| {
+    // In a narrow window, or half of one, it takes more than one row.
+    ui.horizontal_wrapped(|ui| {
         if let Some(rating) = stars(ui, meta.rating, palette) {
             meta.rating = rating;
         }

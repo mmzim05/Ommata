@@ -134,9 +134,29 @@ impl App {
         }
     }
 
-    /// Change the current file's tags with `change`.
+    /// The file that tags go to: the open one, or one side of a comparison.
+    pub(super) fn tagged(&self, ctx: &egui::Context) -> Option<PathBuf> {
+        match &self.compare {
+            Some(compare) => {
+                let side = compare.tagged_side(ctx, self.page.is_some());
+                Some(compare.paths[side.index()].clone())
+            }
+            None => self.current().cloned(),
+        }
+    }
+
+    /// Read the sidecar of a file that may be from outside the folder, so
+    /// that tagging it adds to what is there.
+    pub(super) fn ensure_meta(&mut self, path: &Path) {
+        if !self.folder.meta.contains_key(path) {
+            let meta = sidecar::read(path);
+            self.folder.meta.insert(path.to_path_buf(), meta);
+        }
+    }
+
+    /// Change the tags of the file they go to with `change`.
     pub(super) fn edit_meta(&mut self, ctx: &egui::Context, change: impl FnOnce(&mut Meta)) {
-        let Some(path) = self.current().cloned() else {
+        let Some(path) = self.tagged(ctx) else {
             return;
         };
         let mut meta = self.meta_of(&path);
@@ -173,7 +193,7 @@ impl App {
 
     /// Keep the current file's tags to paste onto others.
     pub(super) fn copy_tags(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.current().cloned() else {
+        let Some(path) = self.tagged(ctx) else {
             return;
         };
         let tags: std::collections::BTreeSet<String> = self

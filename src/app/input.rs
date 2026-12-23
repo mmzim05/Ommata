@@ -5,7 +5,11 @@ use super::*;
 impl App {
     pub(super) fn keys(&mut self, ctx: &egui::Context) {
         // The tag bar's keys close it even while its field has the cursor.
-        if self.tag_bar && self.page.is_none() {
+        let typing_beside = self
+            .compare
+            .as_ref()
+            .is_some_and(|compare| compare.typing.is_some());
+        if (self.tag_bar || typing_beside) && self.page.is_none() {
             let toggle = self.settings.keys.keys(Action::TagBar);
             let closed = ctx.input_mut(|input| {
                 toggle
@@ -14,6 +18,11 @@ impl App {
             });
             if closed {
                 self.tag_bar = false;
+                if let Some(compare) = &mut self.compare
+                    && let Some(side) = compare.typing.take()
+                {
+                    compare.toggle_tags(side);
+                }
                 return;
             }
         }
@@ -35,7 +44,7 @@ impl App {
         if text_field_focused(ctx) {
             // Only the tag bar's field lets keys through, and only with Ctrl
             // or Alt held: quick tags and the rest work while typing a tag.
-            if self.tag_bar && self.rename.is_none() {
+            if (self.tag_bar || typing_beside) && self.rename.is_none() {
                 self.modified_keys(ctx);
             }
             return;
@@ -79,8 +88,7 @@ impl App {
         }
         // Typing that no key took starts a tag: the tag bar opens with the
         // text in its field, and typing carries on there.
-        let taking_tags = self.crop.is_none() && self.compare.is_none();
-        if !handled && self.current().is_some() && taking_tags {
+        if !handled && self.current().is_some() && self.crop.is_none() {
             let typed: String = ctx.input(|input| {
                 input
                     .events
@@ -91,7 +99,15 @@ impl App {
                     })
                     .collect()
             });
-            if !typed.trim().is_empty() {
+            if typed.trim().is_empty() {
+                return;
+            }
+            if let Some(compare) = &mut self.compare {
+                let menu = &mut compare.tags[compare.tagged_side(ctx, false).index()];
+                menu.open = true;
+                menu.focus = true;
+                menu.input.push_str(&typed);
+            } else {
                 self.tag_bar = true;
                 self.markup.on = false;
                 self.focus_tag_input = true;
@@ -166,8 +182,13 @@ impl App {
             Key::Escape => {
                 if egui::Popup::is_any_open(ctx) {
                     // It closes the open list, and only that.
-                } else if self.compare.is_some() {
-                    self.toggle_compare(ctx);
+                } else if let Some(compare) = &mut self.compare {
+                    // The tag menus go first, as the tag bar does.
+                    if compare.tags.iter().any(|menu| menu.open) {
+                        compare.tags = Default::default();
+                    } else {
+                        self.toggle_compare(ctx);
+                    }
                 } else if self.slideshow.on {
                     self.toggle_slideshow(ctx);
                 } else if self.crop.is_some() {
@@ -216,7 +237,7 @@ impl App {
 
     /// Do what `action`'s key does.
     pub(super) fn run(&mut self, ctx: &egui::Context, action: Action) {
-        if self.compare_takes(action) {
+        if self.compare_takes(ctx, action) {
             return;
         }
         let has_file = self.current().is_some();

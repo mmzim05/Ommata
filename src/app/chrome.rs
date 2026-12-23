@@ -112,6 +112,47 @@ pub(super) fn bar_frame(palette: &ommata_ui::theme::Palette) -> egui::Frame {
         })
 }
 
+/// Previous and next buttons on the left and right edges of `rect`, halfway
+/// down; `of` tells several pairs apart. Each shows only while the pointer is
+/// over it, on a dark backing so it reads on any picture. Returns which way a
+/// click steps.
+pub(super) fn nav_arrows(ui: &egui::Ui, rect: Rect, of: &str) -> Option<isize> {
+    let size = NAV_ZONE.min(rect.size() / vec2(3.0, 1.0));
+    let mut step = None;
+    for (delta, side) in [(-1, rect.left()), (1, rect.right())] {
+        let zone = Rect::from_center_size(
+            pos2(side - delta as f32 * size.x / 2.0, rect.center().y),
+            size,
+        );
+        let response = ui
+            .interact(zone, Id::unique(("nav arrow", of, delta)), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let shown = ui
+            .ctx()
+            .animate_bool_with_time(response.id, response.hovered(), 0.15);
+        if shown > 0.0 {
+            let backing = Rect::from_center_size(zone.center(), vec2(44.0, 88.0).min(size));
+            let alpha = |full: f32| (full * shown) as u8;
+            ui.painter()
+                .rect_filled(backing, 22.0, Color32::from_black_alpha(alpha(150.0)));
+            // A chevron pointing the way it steps.
+            let (center, reach) = (backing.center(), 7.0 * delta as f32);
+            let points = vec![
+                center + vec2(-reach, -14.0),
+                center + vec2(reach, 0.0),
+                center + vec2(-reach, 14.0),
+            ];
+            let color = Color32::from_white_alpha(alpha(235.0));
+            ui.painter()
+                .add(Shape::line(points, Stroke::new(3.0, color)));
+        }
+        if response.clicked() {
+            step = Some(delta);
+        }
+    }
+    step
+}
+
 pub(super) fn toggle_fullscreen(ctx: &egui::Context) {
     let fullscreen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));

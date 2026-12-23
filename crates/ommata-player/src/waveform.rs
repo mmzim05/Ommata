@@ -68,6 +68,29 @@ pub(crate) fn levels(
     Ok(std::mem::take(&mut lock(&waveform.levels)))
 }
 
+/// Samples that show whether a long file's audio is silent.
+const SILENCE_SAMPLES: usize = 24;
+
+/// Whether short samples across a long file are all quieter than `limit`.
+/// Never for a short file: reading it whole is as quick, and sure.
+pub(crate) fn sampled_silent(
+    path: &std::path::Path,
+    limit: f32,
+    cancel: &Arc<AtomicBool>,
+) -> Result<bool, ff::Error> {
+    let input = ff::format::input(path)?;
+    if (input.duration() as f64) < SPLIT_SECS * f64::from(ff::ffi::AV_TIME_BASE) {
+        return Ok(false);
+    }
+    drop(input);
+    let waveform = Waveform::new(BUCKET_SECS, cancel.clone());
+    let all: Vec<usize> = (0..SILENCE_SAMPLES).collect();
+    sample(path, &waveform, &Waker::silent(), SILENCE_SAMPLES, &all)?;
+    // Samples that couldn't be read prove nothing.
+    let complete = waveform.sampled.load(Relaxed) == SILENCE_SAMPLES;
+    Ok(complete && lock(&waveform.rough).iter().all(|level| *level < limit))
+}
+
 impl Waveform {
     fn new(bucket_secs: f64, cancel: Arc<AtomicBool>) -> Self {
         Self {

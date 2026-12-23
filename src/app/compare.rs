@@ -4,7 +4,7 @@
 
 use super::*;
 use ommata_player::pair::{Pair, Side};
-use ommata_player::sync::{AutoSync, Basis, Match};
+use ommata_player::sync::{AutoSync, Basis, Found, Miss, NoMatch};
 
 /// The furthest a picture zooms in, in points for each of its pixels.
 const MAX_SCALE: f32 = 50.0;
@@ -125,6 +125,43 @@ pub(super) struct Videos {
     pub(super) resized_at: Option<Instant>,
 }
 
+/// The menu that tags one side's file.
+#[derive(Default)]
+pub(super) struct TagMenu {
+    pub(super) open: bool,
+    /// Put the cursor in its field.
+    pub(super) focus: bool,
+    /// The tag being typed.
+    pub(super) input: String,
+}
+
+/// How long the compare button flashes for a file that can be compared, and
+/// how often in that time.
+const FLASH_SECS: f64 = 3.0;
+const FLASHES: f64 = 3.0;
+
+/// The offer to compare the open file with the one open before it: the
+/// compare button flashes, and starts that comparison while it does.
+pub(super) struct CompareOffer {
+    pub(super) before: PathBuf,
+    /// When the button was first drawn flashing. The window may be on a hidden
+    /// workspace until then.
+    since: Option<f64>,
+}
+
+impl CompareOffer {
+    /// How strong the flash is at `now`, from 0 to 1.
+    pub(super) fn strength(&mut self, now: f64) -> f32 {
+        let elapsed = now - *self.since.get_or_insert(now);
+        let turns = (elapsed / FLASH_SECS).clamp(0.0, 1.0) * FLASHES;
+        (0.5 - 0.5 * (turns * std::f64::consts::TAU).cos()) as f32
+    }
+
+    fn over(&self, now: f64) -> bool {
+        self.since.is_some_and(|since| now - since >= FLASH_SECS)
+    }
+}
+
 /// The open file (left) beside another.
 pub(super) struct Compare {
     pub(super) paths: [PathBuf; 2],
@@ -138,6 +175,12 @@ pub(super) struct Compare {
     pub(super) linked: bool,
     /// Where the pictures were last drawn, for zooming with keys.
     pub(super) panes: [Option<Pane>; 2],
+    /// Each side's tag menu.
+    pub(super) tags: [TagMenu; 2],
+    /// The side whose tag field has the cursor.
+    pub(super) typing: Option<Side>,
+    /// The side that Edit tags was opened for.
+    pub(super) edited: Side,
     /// Where the open video was and whether it was paused, to go back to.
     pub(super) resume: Option<(f64, bool)>,
     /// Over: it goes at the start of the next frame, since this one may
@@ -156,7 +199,37 @@ fn stepped(files: &[PathBuf], path: &Path, delta: isize) -> Option<PathBuf> {
     (next != path).then(|| next.clone())
 }
 
+/// The side the pointer is over; the left one with no pointer in the window.
+fn side_under_pointer(ctx: &egui::Context) -> Side {
+    let pointer = ctx.input(|input| input.pointer.latest_pos());
+    pointer.map_or(Side::Left, |pointer| {
+        compare_view::side_at(ctx.content_rect(), pointer)
+    })
+}
+
 impl Compare {
+    /// The side whose file gets tags: with `editing`, the one Edit tags is
+    /// open for, else the one being typed for, else the one under the pointer.
+    pub(super) fn tagged_side(&self, ctx: &egui::Context, editing: bool) -> Side {
+        if editing {
+            self.edited
+        } else {
+            self.typing.unwrap_or_else(|| side_under_pointer(ctx))
+        }
+    }
+
+    /// Show or hide `side`'s tag menu; shown, its field takes the cursor.
+    pub(super) fn toggle_tags(&mut self, side: Side) {
+        let menu = &mut self.tags[side.index()];
+        menu.open = !menu.open;
+        menu.focus = menu.open;
+    }
+
+    /// Whether `side` has another file to step to.
+    pub(super) fn can_step(&self, side: Side) -> bool {
+        self.files[side.index()].len() > 1
+    }
+
     /// Show `side` as `view`, and the other side too when they are linked.
     pub(super) fn set_view(&mut self, side: Side, view: PaneView) {
         if self.linked {
@@ -190,9 +263,10 @@ impl Compare {
 }
 
 /// What to tell about the end of a search for the offset.
-fn sync_message(found: Option<Match>) -> String {
-    let Some(found) = found else {
-        return "No match in the sound or the picture: the offset stays".into();
+fn sync_message(found: Found) -> String {
+    let found = match found {
+        Ok(found) => found,
+        Err(reason) => return format!("{}. The offset stays as it was.", no_match(reason)),
     };
     let by = match found.basis {
         Basis::Audio => "sound",
@@ -207,6 +281,33 @@ fn sync_message(found: Option<Match>) -> String {
     format!("Synced by {by}: the right video starts {seconds:.2} s {when}")
 }
 
+fn no_match(reason: NoMatch) -> String {
+    let side = |side| match side {
+        Side::Left => "left",
+        Side::Right => "right",
+    };
+    match reason {
+        NoMatch::TooShort => "Can't sync: a video is too short".into(),
+        NoMatch::Failed => "Auto sync failed".into(),
+        NoMatch::Missed { sound, picture } => {
+            if [sound, picture].contains(&Miss::Unsure) {
+                return "Not synced: a possible match is too weak to trust".into();
+            }
+            let sound = match sound {
+                Miss::Nothing(which) => format!("the {} video has no sound", side(which)),
+                _ => "the sounds don't match".into(),
+            };
+            let picture = match picture {
+                Miss::Nothing(which) => {
+                    format!("the {} video has no moving picture", side(which))
+                }
+                _ => "the pictures don't match".into(),
+            };
+            format!("Can't sync: {sound}, and {picture}")
+        }
+    }
+}
+
 impl App {
     /// Whether the open file is one that can be compared.
     pub(super) fn can_compare(&self) -> bool {
@@ -218,6 +319,10 @@ impl App {
         if let Some(compare) = &mut self.compare {
             compare.closing = true;
             ctx.request_repaint();
+        } else if self.compare_offered(ctx) {
+            if let Some(offer) = self.compare_offer.take() {
+                self.start_compare(ctx, &offer.before);
+            }
         } else if self.can_compare() {
             self.open_dialog(ctx, OpenFor::Compare);
         }
@@ -228,13 +333,24 @@ impl App {
     pub(super) fn open_and_offer(&mut self, ctx: &egui::Context, path: &Path) {
         let before = self.current().cloned();
         self.open_path(ctx, path);
-        let asking = self.settings.compare_offer && !self.compare_offer_off;
-        self.compare_offer = before.filter(|before| {
-            asking
-                && self.can_compare()
-                && self.current() != Some(before)
-                && library::kind(before) == self.current_kind()
-        });
+        self.compare_offer = before
+            .filter(|before| {
+                self.can_compare()
+                    && self.current() != Some(before)
+                    && library::kind(before) == self.current_kind()
+            })
+            .map(|before| CompareOffer {
+                before,
+                since: None,
+            });
+    }
+
+    /// Whether the offer to compare still stands; it goes once the button has
+    /// flashed.
+    pub(super) fn compare_offered(&mut self, ctx: &egui::Context) -> bool {
+        let now = ctx.input(|input| input.time);
+        self.compare_offer.take_if(|offer| offer.over(now));
+        self.compare_offer.is_some()
     }
 
     /// The files a side showing `path` steps through: the open folder's, as
@@ -253,18 +369,20 @@ impl App {
     /// Move the side under the pointer, or `both`, to its next file (`delta`
     /// 1) or the one before (-1). Videos start over from their beginnings.
     pub(super) fn step_compare(&mut self, ctx: &egui::Context, delta: isize, both: bool) {
-        let pointer = ctx.input(|input| input.pointer.latest_pos());
-        let under = pointer.map_or(Side::Left, |pointer| {
-            compare_view::side_at(ctx.content_rect(), pointer)
-        });
+        if both {
+            self.step_sides(ctx, delta, &Side::BOTH);
+        } else {
+            self.step_sides(ctx, delta, &[side_under_pointer(ctx)]);
+        }
+    }
+
+    /// Move `sides` to their next files, or the ones before.
+    pub(super) fn step_sides(&mut self, ctx: &egui::Context, delta: isize, sides: &[Side]) {
         let use_gpu = self.use_gpu();
         let Some(compare) = &mut self.compare else {
             return;
         };
-        for side in Side::BOTH {
-            if !both && side != under {
-                continue;
-            }
+        for side in sides {
             let index = side.index();
             let Some(path) = stepped(&compare.files[index], &compare.paths[index], delta) else {
                 continue;
@@ -272,15 +390,22 @@ impl App {
             compare.panes[index] = None;
             if let Some(videos) = &mut compare.videos {
                 let player = Player::open(path.clone(), &screen::waker(ctx), use_gpu);
-                videos.pair.replace(side, player);
+                videos.pair.replace(*side, player);
                 videos.screens[index] = VideoView::default();
                 videos.targets[index] = None;
                 videos.sync = None;
             }
             compare.paths[index] = path;
         }
+        for path in compare.paths.clone() {
+            self.ensure_meta(&path);
+        }
         // Only the photos on screen and those near the open file stay loaded.
-        let photos = compare.videos.is_none().then(|| compare.paths.clone());
+        let photos = self
+            .compare
+            .as_ref()
+            .filter(|compare| compare.videos.is_none())
+            .map(|compare| compare.paths.clone());
         if let Some(photos) = photos {
             let keep = self.neighbourhood();
             self.images
@@ -352,6 +477,9 @@ impl App {
         if videos.is_none() {
             self.load_photos(&paths);
         }
+        for path in &paths {
+            self.ensure_meta(path);
+        }
         self.compare = Some(Compare {
             paths,
             files,
@@ -359,6 +487,9 @@ impl App {
             views: Default::default(),
             linked: true,
             panes: [None; 2],
+            tags: Default::default(),
+            typing: None,
+            edited: Side::Left,
             resume,
             closing: false,
             abandoned: false,
@@ -415,7 +546,7 @@ impl App {
         let found = videos.sync.as_ref().and_then(AutoSync::poll);
         if let Some(found) = found {
             videos.sync = None;
-            if let Some(found) = found {
+            if let Ok(found) = found {
                 videos.pair.set_offset(found.offset);
             }
         }
@@ -430,8 +561,9 @@ impl App {
     }
 
     /// While comparing, do what `action` means there. Returns whether that is
-    /// all: actions on the open file (tags, edits, the next file) do nothing.
-    pub(super) fn compare_takes(&mut self, action: Action) -> bool {
+    /// all: edits of the open file do nothing. Tags go to one of the sides
+    /// (see `tagged`).
+    pub(super) fn compare_takes(&mut self, ctx: &egui::Context, action: Action) -> bool {
         let Some(compare) = &mut self.compare else {
             return false;
         };
@@ -449,9 +581,20 @@ impl App {
                 | Action::Quit
                 | Action::Previous
                 | Action::Next
-                | Action::Compare,
+                | Action::Compare
+                | Action::QuickTag(_)
+                | Action::Rate(_)
+                | Action::Reject
+                | Action::Label(_)
+                | Action::CopyTags
+                | Action::PasteTags
+                | Action::PasteTagsReplace,
                 _,
             ) => return false,
+            (Action::TagBar, _) => {
+                let side = compare.tagged_side(ctx, false);
+                compare.toggle_tags(side);
+            }
             (Action::Mute, Some(pair)) => pair.muted = !pair.muted,
             (Action::VolumeUp, Some(pair)) => change_volume(pair, 0.05),
             (Action::VolumeDown, Some(pair)) => change_volume(pair, -0.05),

@@ -13,7 +13,7 @@ impl App {
         let settings = self.settings.clone();
         let mut new_settings = settings.clone();
         let mut next = Some(page);
-        let current = self.current().cloned();
+        let current = self.tagged(ctx);
         let known = self.folder_tags();
         let mut meta = current.as_deref().map(|path| self.meta_of(path));
         let mut panel_change = None;

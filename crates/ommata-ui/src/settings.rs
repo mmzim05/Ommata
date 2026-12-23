@@ -46,8 +46,6 @@ pub struct Settings {
     pub slideshow_hide_top: bool,
     /// Keep the progress bar hidden during a slideshow.
     pub slideshow_hide_progress: bool,
-    /// Ask whether to compare a newly opened file with the one open before.
-    pub compare_offer: bool,
     /// The arrow keys move both sides of a comparison to their next file, not
     /// only the one under the pointer.
     pub compare_step_both: bool,
@@ -104,7 +102,6 @@ impl Default for Settings {
             slideshow_seconds: 5.0,
             slideshow_hide_top: false,
             slideshow_hide_progress: false,
-            compare_offer: true,
             compare_step_both: false,
             tool_labels: false,
         }
@@ -212,7 +209,6 @@ impl Settings {
                 }
                 "slideshow_hide_top" => settings.slideshow_hide_top = value == "true",
                 "slideshow_hide_progress" => settings.slideshow_hide_progress = value == "true",
-                "compare_offer" => settings.compare_offer = value != "false",
                 "compare_step_both" => settings.compare_step_both = value == "true",
                 "tool_labels" => settings.tool_labels = value == "true",
                 _ => {}
@@ -257,7 +253,7 @@ impl Settings {
                  subtitle_color = {}\nsubtitle_outline_color = {}\nsubtitle_outline = {}\n\
                  subtitle_background = {}\nslideshow_order = {}\nslideshow_seconds = {}\n\
                  slideshow_hide_top = {}\nslideshow_hide_progress = {}\n\
-                 compare_offer = {}\ncompare_step_both = {}\ntool_labels = {}\n",
+                 compare_step_both = {}\ntool_labels = {}\n",
                 self.check_updates,
                 self.waveform,
                 if self.wave_filled { "filled" } else { "bars" },
@@ -277,7 +273,6 @@ impl Settings {
                 self.slideshow_seconds,
                 self.slideshow_hide_top,
                 self.slideshow_hide_progress,
-                self.compare_offer,
                 self.compare_step_both,
                 self.tool_labels
             )
@@ -306,7 +301,6 @@ mod tests {
         settings.slideshow_seconds = 8.0;
         settings.slideshow_hide_top = true;
         settings.slideshow_hide_progress = true;
-        settings.compare_offer = false;
         settings.compare_step_both = true;
         settings.tool_labels = true;
         settings.keys.set(crate::keys::Action::Mute, Vec::new());

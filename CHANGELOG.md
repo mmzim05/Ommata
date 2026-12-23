@@ -15,13 +15,16 @@ the new version.
   drop two files on the window (X11 only), or run `ommata --compare LEFT RIGHT`. Both
   pictures zoom and move together, or each on its own. Two videos play on one clock, both from their own
   start; shift the right one by frames or seconds, or let **Auto sync** line them up by
-  their sound, or by their picture when the sound doesn't match (#60).
+  their sound, or by their picture when the sound doesn't match (#60). When it can't, it says
+  why: no sound, nothing in common, or a match too weak to trust (#66).
 - In a comparison, the arrow keys move the side under the pointer to its next file, and
   `Ctrl` with them moves both sides; a setting swaps the two (#60).
 - Opening a file from the file manager or a terminal while Ommata runs shows it in the
   window that is already open, instead of a second one (#60).
-- Opening another photo or video while Ommata runs offers to compare it with the one that was
-  open. The offer can be turned off until Ommata restarts, or for good (#60).
+- Opening another photo or video while Ommata runs makes the compare button flash for three
+  seconds: click it, or press `F6`, to compare the new file with the one that was open (#69).
+- Each side of a comparison has previous and next buttons and its own tag menu, and two arrows
+  at the top move both sides (#69, #71).
 - Settings, General: show text next to the icons of the annotation tools (#58).
 - Black bars baked in beside the picture (a 4:3 show in a 16:9 frame) are cropped away, as
   bars above and below it already were (#62).

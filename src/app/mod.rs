@@ -59,7 +59,7 @@ mod timeline;
 
 use self::canvas::edited_image;
 use self::chrome::*;
-use self::compare::Compare;
+use self::compare::{Compare, CompareOffer};
 use self::folder::Folder;
 use self::keys_ui::*;
 use self::settings_ui::*;
@@ -316,13 +316,10 @@ pub struct App {
     slideshow: Slideshow,
     /// The comparison of the open file with another, while it is on screen.
     compare: Option<Compare>,
-    /// The file that was open before the current one, while a card offers to
-    /// compare the two.
-    compare_offer: Option<PathBuf>,
+    /// The offer to compare a file just opened with the one before it.
+    compare_offer: Option<CompareOffer>,
     /// Files arrive here from ommatas started while this one runs.
     instance: Option<Instance>,
-    /// The offer was turned off until Ommata restarts.
-    compare_offer_off: bool,
     /// The Open dialog while it is up: it runs on its own thread so the window
     /// keeps answering the compositor (a blocked one shows "not responding").
     open_choice: Option<(Receiver<Option<PathBuf>>, OpenFor)>,
@@ -495,7 +492,6 @@ impl App {
             compare: None,
             compare_offer: None,
             instance: None,
-            compare_offer_off: false,
             open_choice: None,
             trims: HashMap::new(),
             trim_mode: false,
@@ -794,7 +790,8 @@ impl eframe::App for App {
         if active {
             self.chrome_until = now + CHROME_SECS;
         }
-        let pinned = self.confirm_quit
+        let pinned = self.compare_offered(&ctx)
+            || self.confirm_quit
             || self.confirm_trash.is_some()
             || self.confirm_delete.is_some()
             || self.confirm_overwrite.is_some()
@@ -824,7 +821,7 @@ impl eframe::App for App {
             self.compare_canvas(ui, rect);
         } else {
             self.canvas(ui, rect);
-            self.nav_arrows(ui, rect);
+            self.step_arrows(ui, rect);
         }
 
         self.bottom_bar_top = None;
@@ -856,7 +853,6 @@ impl eframe::App for App {
             }
         }
         self.update_card(&ctx);
-        self.compare_card(&ctx);
         self.toast(&ctx);
         self.quit_dialog(&ctx);
         self.trash_dialog(&ctx);
