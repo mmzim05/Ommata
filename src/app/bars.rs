@@ -108,16 +108,26 @@ impl App {
         }
         let palette = self.theme.palette;
         let kind = self.current_kind();
+        // Items wrap inside the window instead of running off it.
+        let window = ctx.content_rect().width();
+        let room = window - 2.0 * BAR_MARGIN - 40.0;
+        let drawing_room = room.min(markup::Markup::bar_width(self.settings.tool_labels));
+        // The options differ in width from tool to tool. Centred, the bar would
+        // move its tools with every pick, so its left edge stays where the
+        // widest bar would start.
+        let (align, left) = if self.annotating() {
+            let left = (window - drawing_room) / 2.0 - BAR_MARGIN;
+            (Align2::LEFT_TOP, left)
+        } else {
+            (Align2::CENTER_TOP, 0.0)
+        };
         let shown = egui::Area::new(Id::unique("edit bar"))
-            .anchor(Align2::CENTER_TOP, vec2(0.0, top + 6.0))
+            .anchor(align, vec2(left, top + 6.0))
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);
                 bar_frame(&palette).show(ui, |ui| {
-                    // Items wrap inside the window instead of running off it.
-                    let room = ctx.content_rect().width() - 2.0 * BAR_MARGIN - 40.0;
                     if self.annotating() {
-                        let widest = markup::Markup::bar_width(self.settings.tool_labels);
-                        ui.set_max_width(room.min(widest));
+                        ui.set_max_width(drawing_room);
                         markup::themed(ui);
                         ui.horizontal_wrapped(|ui| {
                             self.edit_icons(ctx, ui, kind);

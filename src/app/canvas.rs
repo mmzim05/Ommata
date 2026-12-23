@@ -493,6 +493,19 @@ impl App {
         Rect::from_center_size(area.center() + self.pan, out * scale)
     }
 
+    /// The part of the canvas `rect` a photo fits in while it is cropped: clear
+    /// of the edges and of the bars at the top, which would cover the handles.
+    fn crop_area(&self, rect: Rect) -> Rect {
+        const MARGIN: f32 = 48.0;
+        let bars = self
+            .top_bar_bottom
+            .map_or(0.0, |bottom| bottom + self.edit_bar_extent() + 12.0);
+        let mut area = rect.shrink(MARGIN);
+        // In a very low window the photo keeps half the height.
+        area.min.y = area.min.y.max(bars.min(rect.center().y));
+        area
+    }
+
     pub(super) fn image_canvas(
         &mut self,
         ui: &mut egui::Ui,
@@ -527,7 +540,11 @@ impl App {
         };
         let out = shown.output_size(size);
         let out = vec2(out[0] as f32, out[1] as f32);
-        let area = rect.shrink(if self.crop.is_some() { 48.0 } else { 0.0 });
+        let area = if self.crop.is_some() {
+            self.crop_area(rect)
+        } else {
+            rect
+        };
 
         let image_rect = self.zoom_view(ui, rect, area, response, out, 1.0);
 
