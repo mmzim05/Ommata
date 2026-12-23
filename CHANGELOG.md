@@ -44,7 +44,9 @@ the new version.
   `Esc`, or with the button that appears when the pointer is at the top; the window goes back to
   how it was. The settings to hide the bars are gone, and the slideshow button now sits next to
   the fullscreen one (#54).
-- The button for the edit tools says Edit; its pencil icon looked like an annotation tool (#72).
+- The button for the edit tools shows a pencil writing on a square; the pencil alone looked like an
+  annotation tool (#72, #74).
+- Undo and redo are to the left of the drawing tools (#73).
 - The annotation tools are centred in two rows, the tools and the options of the one in use. The
   line tool is called Line and starts without an arrow head (#67).
 - While a waveform is being scanned the seek bar shows a moving light, and the waveform appears

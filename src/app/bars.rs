@@ -428,8 +428,14 @@ impl App {
             }
             return;
         }
-        if kind.is_some() && text_toggle(ui, "Edit", self.edit_bar, "Edit").clicked() {
-            self.toggle_edit_bar(ctx);
+        if kind.is_some() {
+            let edit = icon_toggle(ui, Icon::Edit, self.edit_bar, "Edit");
+            edit.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, true, self.edit_bar, "Edit")
+            });
+            if edit.clicked() {
+                self.toggle_edit_bar(ctx);
+            }
         }
         if self.can_compare() {
             self.compare_button(ctx, ui, palette);

@@ -242,7 +242,7 @@ impl Markup {
 
     // ---- bar -------------------------------------------------------------------
 
-    /// The tools, undo and the colour, with text beside the icons when
+    /// Undo, the tools and the colour, with text beside the icons when
     /// `labels`. This row is equally wide whatever the tool; what belongs to
     /// the tool in use is in `options`.
     pub fn tools(
@@ -253,12 +253,6 @@ impl Markup {
         labels: bool,
     ) -> Option<Command> {
         let mut command = None;
-        let draw = self.draw_tool;
-        self.tool_group(ui, draw, &DRAW, labels);
-        self.tool_group(ui, Tool::Highlighter, &[Tool::Highlighter], labels);
-        let erase = self.erase_tool;
-        self.tool_group(ui, erase, &ERASE, labels);
-        ui.separator();
         let undo = ui.add_enabled_ui(can_undo, |ui| {
             let text = labels.then_some("Undo");
             label_button(ui, Icon::Undo, text, false, "Undo (Ctrl+Z)")
@@ -273,6 +267,12 @@ impl Markup {
         if redo.inner.clicked() {
             command = Some(Command::Redo);
         }
+        ui.separator();
+        let draw = self.draw_tool;
+        self.tool_group(ui, draw, &DRAW, labels);
+        self.tool_group(ui, Tool::Highlighter, &[Tool::Highlighter], labels);
+        let erase = self.erase_tool;
+        self.tool_group(ui, erase, &ERASE, labels);
         ui.separator();
         color_button(ui, &mut self.color, "Colour");
         command
