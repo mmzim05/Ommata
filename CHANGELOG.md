@@ -11,6 +11,8 @@ the new version.
 
 ### Fixed
 
+- 10-bit video no longer has a slight green cast: its colours are converted with constants for
+  its own bit depth instead of the 8-bit ones (#57).
 - VC-1 videos no longer play all green on NVIDIA: the NVIDIA VA-API driver returns blank
   surfaces for VC-1, so those streams decode on the GPU through NVDEC instead (#56). The
   FFmpeg build now needs the nv-codec-headers, which `scripts/build-ffmpeg.sh` fetches.
