@@ -171,6 +171,9 @@ impl VaDevice {
             (*context).get_format =
                 Some(hwaccel::prefer::<{ ff::ffi::AVPixelFormat::AV_PIX_FMT_VAAPI as i32 }>);
             (*context).extra_hw_frames = surfaces;
+            if self.display().is_nvdec_driver() {
+                (*context).get_buffer2 = Some(settled_buffer);
+            }
             // Film grain comes back as parameters for the shader instead of
             // being left to the driver, which may not apply it (grain.rs).
             (*context).export_side_data |= ff::ffi::AV_CODEC_EXPORT_DATA_FILM_GRAIN;
@@ -192,6 +195,41 @@ impl Drop for VaDevice {
     fn drop(&mut self) {
         // SAFETY: releases the reference from open().
         unsafe { ff::ffi::av_buffer_unref(&mut self.0) };
+    }
+}
+
+/// FFmpeg's own buffer for a new picture, once the last picture decoded into
+/// that surface is finished.
+///
+/// The NVIDIA driver keeps one "busy" flag per surface and finishes pictures on
+/// its own thread. A picture that is skipped (while seeking) or never shown
+/// gives its surface back unfinished. When the surface is reused at once, the
+/// old picture finishing clears the flag of the new one: vaSyncSurface then
+/// returns early, and the old picture is shown in place of the new (#70).
+unsafe extern "C" fn settled_buffer(
+    context: *mut ff::ffi::AVCodecContext,
+    frame: *mut ff::ffi::AVFrame,
+    flags: i32,
+) -> i32 {
+    // SAFETY: FFmpeg passes a valid context and frame. A VA-API frame it has
+    // allocated holds its surface in data[3] and its AVHWFramesContext, whose
+    // device is an AVVAAPIDeviceContext.
+    unsafe {
+        let status = ff::ffi::avcodec_default_get_buffer2(context, frame, flags);
+        if status >= 0
+            && (*frame).format == ff::ffi::AVPixelFormat::AV_PIX_FMT_VAAPI as i32
+            && !(*frame).hw_frames_ctx.is_null()
+        {
+            let frames = (*(*frame).hw_frames_ctx)
+                .data
+                .cast::<ff::ffi::AVHWFramesContext>();
+            let hwctx = (*(*frames).device_ctx)
+                .hwctx
+                .cast::<ff::ffi::AVVAAPIDeviceContext>();
+            // A failure here shows up again when the new picture is synced.
+            vaSyncSurface((*hwctx).display, (*frame).data[3] as usize as u32);
+        }
+        status
     }
 }
 

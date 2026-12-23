@@ -32,6 +32,7 @@ the new version.
 - The annotation tools stay in place whichever tool is picked, and the bars no longer cover the
   top crop handles of a tall photo (#49).
 - Seeking past the end of a video shows its last frame instead of staying on the old one (#68).
+- Seeking on NVIDIA no longer now and then shows the picture from two frames earlier (#70).
 - The Annotate button works while cropping: it keeps the crop and opens the tools (#58).
 - Seek bar thumbnails no longer show a frame of the video opened before (#61).
 - 10-bit video no longer has a slight green cast: its colours are converted with constants for
