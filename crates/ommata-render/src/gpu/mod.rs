@@ -88,18 +88,38 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
     }
 }
 
-/// Converts VA-API frames into textures and owns the texture egui shows
-/// video through.
+/// The texture egui shows one video through. Each video on screen has its own;
+/// egui lets go of it when this is dropped.
+pub struct ScreenTexture {
+    texture: wgpu::Texture,
+    id: TextureId,
+    renderer: Option<Arc<RwLock<egui_wgpu::Renderer>>>,
+}
+
+impl ScreenTexture {
+    /// What egui knows the texture as.
+    pub fn id(&self) -> TextureId {
+        self.id
+    }
+}
+
+impl Drop for ScreenTexture {
+    fn drop(&mut self) {
+        if let Some(renderer) = &self.renderer {
+            renderer.write().free_texture(&self.id);
+        }
+    }
+}
+
+/// Converts VA-API frames into textures.
 pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    /// egui's renderer, which shows the screen texture; `None` in tests.
+    /// egui's renderer, which shows the screen textures; `None` in tests.
     renderer: Option<Arc<RwLock<egui_wgpu::Renderer>>>,
     convert_pass: Pass,
     scale_pass: Pass,
     smooth: wgpu::Sampler,
-    /// The texture egui shows video through, and its egui id.
-    screen: Option<(wgpu::Texture, TextureId)>,
     /// Set once an import fails; players then decode for the CPU.
     pub failed: bool,
     /// Film grain passes, built for the first frame with grain.
@@ -108,7 +128,7 @@ pub struct Gpu {
 
 impl Gpu {
     /// Set up on `device`, or explain why zero-copy video isn't available
-    /// here. `renderer` is egui's, to show the screen texture with.
+    /// here. `renderer` is egui's, to show the screen textures with.
     pub fn new(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -148,32 +168,9 @@ impl Gpu {
             convert_pass,
             scale_pass,
             smooth,
-            screen: None,
             failed: false,
             grain: None,
         })
-    }
-
-    /// Create the screen texture and show it through egui (once).
-    pub fn register(&mut self) {
-        if self.screen.is_some() {
-            return;
-        }
-        let texture = target_texture(&self.device, "screen", FRAME_FORMAT, 2, 2);
-        let id = match &self.renderer {
-            Some(renderer) => renderer.write().register_native_texture(
-                &self.device,
-                &texture.create_view(&wgpu::TextureViewDescriptor::default()),
-                wgpu::FilterMode::Linear,
-            ),
-            None => TextureId::User(0),
-        };
-        self.screen = Some((texture, id));
-    }
-
-    /// The egui id of the screen texture.
-    pub fn screen_id(&self) -> Option<TextureId> {
-        self.screen.as_ref().map(|(_, id)| *id)
     }
 
     /// Run the callbacks of finished GPU work, which release the decoder
@@ -189,46 +186,71 @@ impl Gpu {
         target_texture(&self.device, "cached frame", FRAME_FORMAT, width, height)
     }
 
-    /// The screen texture at `width`×`height`, replaced (and shown through
-    /// egui in its place) when the size changes.
-    fn fit_screen(&mut self, width: u32, height: u32) -> Option<wgpu::Texture> {
-        let (texture, id) = self.screen.as_ref()?;
-        let id = *id;
-        if texture.width() == width.max(1) && texture.height() == height.max(1) {
-            return Some(texture.clone());
+    /// `screen` at `width`×`height`: made on first use, and replaced (and shown
+    /// through egui in its place) when the size changes.
+    fn fit_screen(
+        &self,
+        screen: &mut Option<ScreenTexture>,
+        width: u32,
+        height: u32,
+    ) -> wgpu::Texture {
+        let (width, height) = (width.max(1), height.max(1));
+        if let Some(screen) = screen
+            && screen.texture.width() == width
+            && screen.texture.height() == height
+        {
+            return screen.texture.clone();
         }
         let texture = target_texture(&self.device, "screen", FRAME_FORMAT, width, height);
-        if let Some(renderer) = &self.renderer {
-            renderer.write().update_egui_texture_from_wgpu_texture(
-                &self.device,
-                &texture.create_view(&wgpu::TextureViewDescriptor::default()),
-                wgpu::FilterMode::Linear,
-                id,
-            );
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        match (screen.as_mut(), &self.renderer) {
+            (Some(screen), Some(renderer)) => {
+                renderer.write().update_egui_texture_from_wgpu_texture(
+                    &self.device,
+                    &view,
+                    wgpu::FilterMode::Linear,
+                    screen.id,
+                );
+                screen.texture = texture.clone();
+            }
+            (Some(screen), None) => screen.texture = texture.clone(),
+            (None, renderer) => {
+                let id = renderer.as_ref().map_or(TextureId::User(0), |renderer| {
+                    renderer.write().register_native_texture(
+                        &self.device,
+                        &view,
+                        wgpu::FilterMode::Linear,
+                    )
+                });
+                *screen = Some(ScreenTexture {
+                    texture: texture.clone(),
+                    id,
+                    renderer: renderer.clone(),
+                });
+            }
         }
-        self.screen = Some((texture.clone(), id));
-        Some(texture)
+        texture
     }
 
-    /// Draw `frame` onto the screen texture.
-    pub fn show_frame(&mut self, frame: VaFrame) -> Result<(), String> {
-        let screen = self
-            .fit_screen(frame.width, frame.height)
-            .ok_or("no screen texture")?;
-        self.convert(frame, &screen)
+    /// Draw `frame` onto `screen`.
+    pub fn show_frame(
+        &mut self,
+        frame: VaFrame,
+        screen: &mut Option<ScreenTexture>,
+    ) -> Result<(), String> {
+        let target = self.fit_screen(screen, frame.width, frame.height);
+        self.convert(frame, &target)
     }
 
-    /// Copy a converted cache texture onto the screen.
-    pub fn show_texture(&mut self, texture: &wgpu::Texture) {
-        let Some(screen) = self.fit_screen(texture.width(), texture.height()) else {
-            return;
-        };
+    /// Copy a converted cache texture onto `screen`.
+    pub fn show_texture(&mut self, texture: &wgpu::Texture, screen: &mut Option<ScreenTexture>) {
+        let target = self.fit_screen(screen, texture.width(), texture.height());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         encoder.copy_texture_to_texture(
             texture.as_image_copy(),
-            screen.as_image_copy(),
+            target.as_image_copy(),
             texture.size(),
         );
         self.queue.submit([encoder.finish()]);

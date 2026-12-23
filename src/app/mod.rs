@@ -670,8 +670,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.theme.poll(&ctx);
         self.poll(&ctx);
-        if let Some(gpu) = &mut self.gpu {
-            gpu.register();
+        if let Some(gpu) = &self.gpu {
             gpu.collect_garbage();
         }
         self.subtitle_font
