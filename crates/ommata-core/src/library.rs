@@ -37,6 +37,15 @@ const AUDIO_EXT: &[&str] = &[
     "thd", "mlp", "shn", "gsm", "qoa", "oma",
 ];
 
+/// The extensions of the files of `kind`, in lower case.
+pub fn extensions(kind: Kind) -> Vec<&'static str> {
+    match kind {
+        Kind::Image => [IMAGE_EXT, RAW_EXT].concat(),
+        Kind::Video => VIDEO_EXT.to_vec(),
+        Kind::Audio => AUDIO_EXT.to_vec(),
+    }
+}
+
 /// The media kind of `path`, from its extension.
 pub fn kind(path: &Path) -> Option<Kind> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();

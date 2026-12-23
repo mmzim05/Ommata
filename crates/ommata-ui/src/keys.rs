@@ -61,6 +61,8 @@ pub enum Action {
     Fullscreen,
     /// Start or stop the slideshow.
     Slideshow,
+    /// Compare the file with another, or stop comparing.
+    Compare,
     Help,
     Save,
     SaveCopy,
@@ -116,6 +118,7 @@ impl Action {
             ActualSize,
             Fullscreen,
             Slideshow,
+            Compare,
             Help,
             Save,
             SaveCopy,
@@ -149,7 +152,7 @@ impl Action {
             QuickTag(_) | Rate(_) | Reject | Label(_) | TagBar | CopyTags | PasteTags
             | PasteTagsReplace | Filter => "Tags",
             Crop | RotateRight | RotateLeft | Flip => "Photo",
-            ZoomIn | ZoomOut | Fit | ActualSize | Fullscreen | Slideshow | Help => "View",
+            ZoomIn | ZoomOut | Fit | ActualSize | Fullscreen | Slideshow | Compare | Help => "View",
             Save | SaveCopy | Revert | Quit => "Save",
         }
     }
@@ -200,6 +203,7 @@ impl Action {
             ActualSize => "Actual size",
             Fullscreen => "Fullscreen",
             Slideshow => "Slideshow",
+            Compare => "Compare with another file",
             Help => "Help",
             Save => "Save over the original",
             SaveCopy => "Save a copy",
@@ -251,6 +255,7 @@ impl Action {
             ActualSize => "actual_size",
             Fullscreen => "fullscreen",
             Slideshow => "slideshow",
+            Compare => "compare",
             Help => "help",
             Save => "save",
             SaveCopy => "save_copy",
@@ -322,6 +327,7 @@ impl Action {
             ActualSize => vec![alt(Key::Z)],
             Fullscreen => vec![ctrl(Key::F), plain(Key::F11)],
             Slideshow => vec![plain(Key::F5)],
+            Compare => vec![plain(Key::F6)],
             Help => vec![alt(Key::Questionmark), plain(Key::F1)],
             Save => vec![ctrl(Key::S)],
             SaveCopy => vec![Chord {

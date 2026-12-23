@@ -53,6 +53,11 @@ pub enum Icon {
     Subtitles,
     /// A screen with a play triangle: the slideshow.
     Slideshow,
+    /// A frame split in two, one half filled: two files side by side.
+    Compare,
+    /// Two chain links: the two pictures zoom and pan together.
+    Link,
+    Close,
     /// A scribbled line ending in an arrowhead: the annotation tools.
     Markup,
     /// A pencil: the freehand tool.
@@ -274,6 +279,35 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Colo
                 color,
                 Stroke::NONE,
             ));
+        }
+        Icon::Compare => {
+            painter.rect_filled(
+                Rect::from_min_max(at(0.0, -6.5), at(8.0, 6.5)),
+                CornerRadius::same(2),
+                color.gamma_multiply(0.45),
+            );
+            painter.rect_stroke(
+                Rect::from_min_max(at(-8.0, -6.5), at(8.0, 6.5)),
+                CornerRadius::same(2),
+                stroke,
+                egui::StrokeKind::Middle,
+            );
+            painter.line_segment([at(0.0, -6.5), at(0.0, 6.5)], stroke);
+        }
+        Icon::Link => {
+            for x in [-3.4, 3.4] {
+                painter.rect_stroke(
+                    Rect::from_center_size(at(x, 0.0), vec2(9.0, 6.5)),
+                    CornerRadius::same(3),
+                    stroke,
+                    egui::StrokeKind::Middle,
+                );
+            }
+        }
+        Icon::Close => {
+            for side in [-1.0, 1.0] {
+                painter.line_segment([at(-5.0 * side, -5.0), at(5.0 * side, 5.0)], stroke);
+            }
         }
         Icon::Trash => {
             painter.line_segment([at(-6.5, -4.5), at(6.5, -4.5)], stroke);

@@ -114,3 +114,91 @@ fn video_opens_and_plays() {
     app.rotate(true);
     settle(&mut app, &ctx);
 }
+
+#[test]
+fn comparing_photos_closes_other_modes_and_returns_to_the_open_one() {
+    let folder = Folder::new();
+    let (a, b) = (folder.0.join("a.png"), folder.0.join("b.png"));
+    let ctx = egui::Context::default();
+    let creation = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&creation, Loader::new(), None);
+    app.open_path(&ctx, &a);
+    pump(&mut app, &ctx, |app| app.drawn.is_some());
+    app.edit_bar = true;
+    app.tag_bar = true;
+
+    app.start_compare(&ctx, &b);
+    pump(&mut app, &ctx, |app| {
+        app.compare
+            .as_ref()
+            .is_some_and(|compare| compare.panes.iter().all(Option::is_some))
+    });
+    let compare = app.compare.as_ref().expect("comparing");
+    assert!(
+        compare.panes.iter().all(Option::is_some),
+        "both photos show"
+    );
+    assert!(!app.edit_bar && !app.tag_bar, "one mode at a time");
+
+    // Actions on the open file do nothing here; the view's keys work.
+    for action in [
+        Action::RotateRight,
+        Action::Next,
+        Action::TagBar,
+        Action::Slideshow,
+        Action::ZoomIn,
+    ] {
+        app.run(&ctx, action);
+    }
+    settle(&mut app, &ctx);
+    assert!(!app.is_dirty(&a) && !app.tag_bar && !app.slideshow.on);
+    assert_eq!(app.current(), Some(&a));
+    let views = app.compare.as_ref().unwrap().views;
+    assert!(views[0] == views[1] && views[0] != Default::default());
+
+    app.run(&ctx, Action::Compare);
+    settle(&mut app, &ctx);
+    assert!(app.compare.is_none());
+    assert_eq!(app.current(), Some(&a));
+
+    // Opening another file ends a comparison too.
+    app.start_compare(&ctx, &b);
+    settle(&mut app, &ctx);
+    app.open_path(&ctx, &b);
+    settle(&mut app, &ctx);
+    assert!(app.compare.is_none());
+    assert_eq!(app.current(), Some(&b));
+
+    // A photo can't be compared with a video.
+    app.start_compare(&ctx, Path::new("clip.mp4"));
+    assert!(app.compare.is_none());
+}
+
+/// With OMMATA_TEST_VIDEO and OMMATA_TEST_VIDEO_2 set: both videos play on
+/// one clock, and the open one is back afterwards.
+#[test]
+#[ignore]
+fn two_videos_compare() {
+    let path = |name: &str| PathBuf::from(std::env::var(name).unwrap());
+    let (left, right) = (path("OMMATA_TEST_VIDEO"), path("OMMATA_TEST_VIDEO_2"));
+    ffmpeg_next::init().unwrap();
+    let ctx = egui::Context::default();
+    let creation = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&creation, Loader::new(), None);
+    app.open_path(&ctx, &left);
+    pump(&mut app, &ctx, |app| app.drawn.is_some());
+
+    app.start_compare(&ctx, &right);
+    assert!(app.player.is_none(), "the open video has one player only");
+    let playing = |app: &mut App| app.compared_videos().map_or(0.0, |pair| pair.time());
+    pump(&mut app, &ctx, |_| false);
+    assert!(playing(&mut app) > 0.3, "{:.3}", playing(&mut app));
+    app.run(&ctx, Action::PlayPause);
+    app.run(&ctx, Action::FrameForward);
+    settle(&mut app, &ctx);
+    assert!(app.compared_videos().unwrap().paused());
+
+    app.run(&ctx, Action::Compare);
+    settle(&mut app, &ctx);
+    assert!(app.compare.is_none() && app.player.is_some());
+}

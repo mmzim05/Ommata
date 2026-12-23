@@ -41,47 +41,18 @@ impl App {
                     }
                     return;
                 }
-                let (Some(texture), Some(info)) = (
+                let (Some(texture), Some(picture)) = (
                     self.view.texture().filter(|_| player.has_frame()),
-                    &player.info,
+                    VideoPicture::of(player, self.turns_of(&path)),
                 ) else {
                     // Not started yet: its first frame if decoded ahead,
                     // else the frame of the video just left.
                     self.video_stand_in(ui, rect, &response, &path);
                     return;
                 };
-                // The file's own turn (phone video) and the user's.
-                let turns = (info.turns + self.turns_of(&path)) % 4;
-                let video_size = vec2(info.size[0] as f32, info.size[1] as f32);
-                // Black bars baked into the frame are cropped away, so the
-                // window shows around the picture as around any other.
-                // Unturned only: the bars are rows of the decoded frame.
-                let (top, bottom) = player
-                    .picture_area()
-                    .filter(|_| turns == 0)
-                    .unwrap_or((0.0, 1.0));
-                let mut size = vec2(video_size.x, video_size.y * (bottom - top));
-                if turns % 2 == 1 {
-                    size = vec2(size.y, size.x);
-                }
-                let shown_rect = self.zoom_view(ui, rect, rect, &response, size, f32::INFINITY);
-                // The whole frame, bars included, reaching past the picture.
-                let full_height = shown_rect.height() / (bottom - top);
-                let frame_rect = Rect::from_min_size(
-                    pos2(shown_rect.left(), shown_rect.top() - top * full_height),
-                    vec2(shown_rect.width(), full_height),
-                );
-                // Decode at the size shown, zoomed in or not; the decoder
-                // never goes past the video's own resolution. It decodes
-                // before turning, so a quarter turn swaps the sides.
-                let scale = ui.ctx().pixels_per_point();
-                let mut target = (
-                    (frame_rect.width() * scale) as u32,
-                    (frame_rect.height() * scale) as u32,
-                );
-                if turns % 2 == 1 {
-                    target = (target.1, target.0);
-                }
+                let shown_rect =
+                    self.zoom_view(ui, rect, rect, &response, picture.size, f32::INFINITY);
+                let target = picture.target(shown_rect, ui.ctx().pixels_per_point());
                 if let Some((_, player)) = &mut self.player {
                     player.set_target(target.0, target.1);
                     // A paused frame was decoded for the old size: decode it
@@ -90,29 +61,24 @@ impl App {
                         self.resized_at = Some(Instant::now());
                     }
                     if let Some(at) = self.resized_at {
-                        let settle = Duration::from_millis(250);
                         if !player.paused {
                             self.resized_at = None;
-                        } else if at.elapsed() >= settle {
+                        } else if at.elapsed() >= RESIZE_SETTLE {
                             self.resized_at = None;
                             let position = player.position;
                             player.seek(position, true);
                         } else {
-                            ui.ctx().request_repaint_after(settle - at.elapsed());
+                            ui.ctx().request_repaint_after(RESIZE_SETTLE - at.elapsed());
                         }
                     }
                 }
                 self.video_target = Some(target);
-                let shape = turned_image(texture, frame_rect, turns);
-                let shape = if (top, bottom) == (0.0, 1.0) {
-                    shape
-                } else {
-                    cropped_rows(texture, shown_rect, top, bottom)
-                };
+                let shape = picture.shape(texture, shown_rect);
                 ui.painter().add(shape.clone());
                 self.drew(&path, shape, None);
-                if turns == 0 {
-                    self.draw_subtitles(ui, rect, frame_rect, video_size);
+                if picture.turns == 0 {
+                    let frame_rect = picture.frame_rect(shown_rect);
+                    self.draw_subtitles(ui, rect, frame_rect, picture.frame);
                 }
                 // A network file catching up: say so over the held frame.
                 if let Some(done) = self
@@ -120,18 +86,7 @@ impl App {
                     .as_ref()
                     .and_then(|(_, player)| player.buffering())
                 {
-                    let text = format!("Buffering… {:.0}%", done * 100.0);
-                    let painter = ui.painter();
-                    let galley =
-                        painter.layout_no_wrap(text, FontId::proportional(15.0), palette.fg);
-                    let pill =
-                        Rect::from_center_size(rect.center(), galley.size() + vec2(28.0, 14.0));
-                    painter.rect_filled(
-                        pill,
-                        CornerRadius::same(14),
-                        palette.surface.gamma_multiply(0.9),
-                    );
-                    painter.galley(pill.center() - galley.size() / 2.0, galley, palette.fg);
+                    buffering_pill(ui, rect.center(), done, &palette);
                 }
                 if response.clicked() {
                     self.toggle_play();
@@ -401,7 +356,7 @@ impl App {
         );
         let button = Rect::from_center_size(center + vec2(0.0, 48.0), vec2(120.0, 32.0));
         if ui.put(button, egui::Button::new("Open…")).clicked() {
-            self.open_dialog(ui.ctx());
+            self.open_dialog(ui.ctx(), OpenFor::Viewing);
         }
         let settings = Rect::from_center_size(center + vec2(-56.0, 92.0), vec2(104.0, 32.0));
         if icon_label_button(ui, settings, Icon::Settings, "Settings", &palette).clicked() {
@@ -523,28 +478,7 @@ impl App {
         let crop = shown
             .crop
             .unwrap_or(Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)));
-        let mut mesh = Mesh::with_texture(texture.id());
-        let corners = [
-            image_rect.left_top(),
-            image_rect.right_top(),
-            image_rect.right_bottom(),
-            image_rect.left_bottom(),
-        ];
-        let normalized = [
-            crop.left_top(),
-            crop.right_top(),
-            crop.right_bottom(),
-            crop.left_bottom(),
-        ];
-        for (corner, point) in corners.into_iter().zip(normalized) {
-            mesh.vertices.push(egui::epaint::Vertex {
-                pos: corner,
-                uv: shown.to_uv(point),
-                color: Color32::WHITE,
-            });
-        }
-        mesh.indices.extend([0, 1, 2, 0, 2, 3]);
-        let shape = Shape::mesh(mesh);
+        let shape = edited_image(texture.id(), image_rect, &shown);
         ui.painter().with_clip_rect(rect).add(shape.clone());
         self.drew(path, shape, Some(texture));
 
@@ -570,6 +504,103 @@ impl App {
         if let Some(tool) = self.crop.as_mut() {
             let rotated = edit.rotated_size(size);
             crop_ui::overlay(ui, tool, image_rect, response, rotated, &palette);
+        }
+    }
+}
+
+/// A photo's `texture` with `edit` applied (its crop, turns and flip), filling
+/// `rect`.
+pub(super) fn edited_image(texture: egui::TextureId, rect: Rect, edit: &Edit) -> Shape {
+    let crop = edit
+        .crop
+        .unwrap_or(Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)));
+    let corners = [
+        (rect.left_top(), crop.left_top()),
+        (rect.right_top(), crop.right_top()),
+        (rect.right_bottom(), crop.right_bottom()),
+        (rect.left_bottom(), crop.left_bottom()),
+    ];
+    let mut mesh = Mesh::with_texture(texture);
+    for (pos, point) in corners {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv: edit.to_uv(point),
+            color: Color32::WHITE,
+        });
+    }
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    Shape::mesh(mesh)
+}
+
+/// How a video's frame is laid out on screen.
+#[derive(Clone, Copy)]
+pub(super) struct VideoPicture {
+    /// Quarter turns: the file's own (phone video) and the user's.
+    pub(super) turns: u8,
+    /// Top and bottom of the picture in the frame, from 0 to 1. Black bars
+    /// baked into the frame are cropped away, so the window shows around the
+    /// picture as around any other. Unturned only: the bars are rows of the
+    /// decoded frame.
+    rows: (f32, f32),
+    /// The size of the decoded frame.
+    pub(super) frame: Vec2,
+    /// The size of the picture as shown: cropped and turned.
+    pub(super) size: Vec2,
+}
+
+impl VideoPicture {
+    /// The layout of `player`'s video with the user's `turns`; `None` until
+    /// the file is open.
+    pub(super) fn of(player: &Player, turns: u8) -> Option<Self> {
+        let info = player.info.as_ref()?;
+        let turns = (info.turns + turns) % 4;
+        let rows = player
+            .picture_area()
+            .filter(|_| turns == 0)
+            .unwrap_or((0.0, 1.0));
+        let frame = vec2(info.size[0] as f32, info.size[1] as f32);
+        let mut size = vec2(frame.x, frame.y * (rows.1 - rows.0));
+        if turns % 2 == 1 {
+            size = vec2(size.y, size.x);
+        }
+        Some(Self {
+            turns,
+            rows,
+            frame,
+            size,
+        })
+    }
+
+    /// The whole frame, bars included, reaching past the picture at `shown`.
+    pub(super) fn frame_rect(&self, shown: Rect) -> Rect {
+        let (top, bottom) = self.rows;
+        let height = shown.height() / (bottom - top);
+        Rect::from_min_size(
+            pos2(shown.left(), shown.top() - top * height),
+            vec2(shown.width(), height),
+        )
+    }
+
+    /// The size in pixels to decode at for the picture to fill `shown`,
+    /// zoomed in or not; the decoder never goes past the video's own
+    /// resolution. It decodes before turning, so a quarter turn swaps the
+    /// sides.
+    pub(super) fn target(&self, shown: Rect, pixels_per_point: f32) -> (u32, u32) {
+        let size = self.frame_rect(shown).size() * pixels_per_point;
+        let (width, height) = (size.x as u32, size.y as u32);
+        if self.turns % 2 == 1 {
+            (height, width)
+        } else {
+            (width, height)
+        }
+    }
+
+    /// The picture from the frame's `texture`, filling `shown`.
+    pub(super) fn shape(&self, texture: egui::TextureId, shown: Rect) -> Shape {
+        if self.rows == (0.0, 1.0) {
+            turned_image(texture, shown, self.turns)
+        } else {
+            cropped_rows(texture, shown, self.rows.0, self.rows.1)
         }
     }
 }

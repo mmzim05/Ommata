@@ -271,6 +271,8 @@ impl App {
 
     /// Show file `index`: start or reuse decodes, preload neighbours, drop the rest.
     pub(super) fn go(&mut self, ctx: &egui::Context, index: usize) {
+        // Another file on screen ends a comparison.
+        self.abandon_compare();
         if self.folder.files.is_empty() {
             self.player = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Title("Ommata".into()));
@@ -352,12 +354,19 @@ impl App {
                 });
             }
         }
-        if library::kind(&path).is_some_and(Kind::plays) && self.player.is_none() {
-            let use_gpu = self.gpu.as_ref().is_some_and(|gpu| !gpu.failed);
+        // Compared videos have their own players.
+        let plays = library::kind(&path).is_some_and(Kind::plays);
+        if plays && self.player.is_none() && self.compared_videos().is_none() {
+            let use_gpu = self.use_gpu();
             let player = Player::open(path.clone(), &screen::waker(ctx), use_gpu);
             self.player = Some((path, player));
         }
         self.sync_waveform(ctx);
+    }
+
+    /// Whether video decodes on the GPU.
+    pub(super) fn use_gpu(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|gpu| !gpu.failed)
     }
 
     /// Keep a waveform scan running for the current video while the setting is on.
@@ -395,6 +404,9 @@ impl App {
     }
 
     pub(super) fn step(&mut self, ctx: &egui::Context, delta: isize) {
+        if self.compare.is_some() {
+            return;
+        }
         self.folder.last_step = delta.signum();
         // Tags may have changed since the filter last ran.
         if self.folder.filter.is_active() {

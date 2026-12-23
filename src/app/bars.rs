@@ -408,6 +408,12 @@ impl App {
                 self.toggle_slideshow(ctx);
             }
         }
+        if self.can_compare() {
+            let tip = self.tip("Compare with another file", Action::Compare);
+            if icon(ui, Icon::Compare, &tip).clicked() {
+                self.toggle_compare(ctx);
+            }
+        }
         if icon_toggle(ui, Icon::Tag, self.tag_bar, "Tags and rating (Ctrl+K)").clicked() {
             self.toggle_tag_bar();
         }

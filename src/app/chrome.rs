@@ -61,6 +61,29 @@ pub(super) fn centered_text(ui: &egui::Ui, rect: Rect, text: &str, color: Color3
     );
 }
 
+/// Say over a held frame that a network file is catching up: `done` of 1.
+pub(super) fn buffering_pill(
+    ui: &egui::Ui,
+    center: Pos2,
+    done: f32,
+    palette: &ommata_ui::theme::Palette,
+) {
+    let text = format!("Buffering… {:.0}%", done * 100.0);
+    let painter = ui.painter();
+    let galley = painter.layout_no_wrap(text, FontId::proportional(15.0), palette.fg);
+    let pill = Rect::from_center_size(center, galley.size() + vec2(28.0, 14.0));
+    painter.rect_filled(
+        pill,
+        CornerRadius::same(14),
+        palette.surface.gamma_multiply(0.9),
+    );
+    painter.galley(pill.center() - galley.size() / 2.0, galley, palette.fg);
+}
+
+/// How long a paused video's size must hold still before its frame is decoded
+/// again for it.
+pub(super) const RESIZE_SETTLE: Duration = Duration::from_millis(250);
+
 /// Horizontal padding inside the bars.
 pub(super) const BAR_MARGIN: f32 = 10.0;
 

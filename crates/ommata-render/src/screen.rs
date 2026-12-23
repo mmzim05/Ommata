@@ -378,9 +378,16 @@ mod tests {
         let (_, end) = pair.span();
         pair.seek(end - 0.5);
         pump(&mut pair, 2.0);
-        assert!(pair.at_end() && pair.paused(), "stops at {:.3}", pair.time());
+        assert!(
+            pair.at_end() && pair.paused(),
+            "stops at {:.3}",
+            pair.time()
+        );
         for view in &views {
-            assert!(view.gpu_texture.is_some(), "a frame wasn't drawn on the GPU");
+            assert!(
+                view.gpu_texture.is_some(),
+                "a frame wasn't drawn on the GPU"
+            );
         }
     }
 }

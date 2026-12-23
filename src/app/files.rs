@@ -354,40 +354,59 @@ impl App {
         }
     }
 
-    /// Show the Open dialog on its own thread; `take_open_choice` opens the
-    /// file picked. Blocking the UI thread here made the compositor report
+    /// Show the Open dialog on its own thread; `take_open_choice` does with the
+    /// file picked what it is for. Blocking the UI thread here made the compositor report
     /// "Application Not Responding" for as long as the dialog was up.
-    pub(super) fn open_dialog(&mut self, ctx: &egui::Context) {
+    pub(super) fn open_dialog(&mut self, ctx: &egui::Context, purpose: OpenFor) {
         if self.open_choice.is_some() {
             return;
         }
         let start = self
             .current()
             .and_then(|path| path.parent().map(Path::to_path_buf));
+        // Only files that can be compared with the open one. The dialog tells
+        // `.MOV` from `.mov`.
+        let kind = self.current_kind().filter(|_| purpose == OpenFor::Compare);
+        let extensions: Vec<String> = kind
+            .map(library::extensions)
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|extension| [extension.to_string(), extension.to_uppercase()])
+            .collect();
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let mut dialog = rfd::FileDialog::new().set_title("Open");
+            let mut dialog = rfd::FileDialog::new().set_title(match purpose {
+                OpenFor::Viewing => "Open",
+                OpenFor::Compare => "Compare with",
+            });
+            if !extensions.is_empty() {
+                dialog = dialog.add_filter("Same kind of file", &extensions);
+            }
             if let Some(dir) = start {
                 dialog = dialog.set_directory(dir);
             }
             let _ = tx.send(dialog.pick_file());
             ctx.request_repaint();
         });
-        self.open_choice = Some(rx);
+        self.open_choice = Some((rx, purpose));
     }
 
-    /// Open the file the Open dialog returned, once it is closed.
+    /// Open the file the Open dialog returned, or compare with it, once the
+    /// dialog is closed.
     pub(super) fn take_open_choice(&mut self, ctx: &egui::Context) {
         use std::sync::mpsc::TryRecvError;
-        let Some(rx) = &self.open_choice else {
+        let Some((rx, purpose)) = &self.open_choice else {
             return;
         };
+        let purpose = *purpose;
         match rx.try_recv() {
             Ok(choice) => {
                 self.open_choice = None;
-                if let Some(path) = choice {
-                    self.open_path(ctx, &path);
+                match (choice, purpose) {
+                    (Some(path), OpenFor::Viewing) => self.open_path(ctx, &path),
+                    (Some(path), OpenFor::Compare) => self.start_compare(ctx, &path),
+                    (None, _) => {}
                 }
             }
             Err(TryRecvError::Disconnected) => self.open_choice = None,

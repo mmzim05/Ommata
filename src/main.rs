@@ -17,7 +17,17 @@ fn main() -> eframe::Result {
         println!("ommata {}", update::VERSION);
         return Ok(());
     }
-    let start_path = args.first().map(std::path::PathBuf::from);
+    let compare = args.first().is_some_and(|arg| arg == "--compare");
+    if compare && args.len() != 3 {
+        eprintln!("usage: ommata --compare LEFT RIGHT");
+        std::process::exit(2);
+    }
+    let files = &args[usize::from(compare)..];
+    let start_path = files.first().map(std::path::PathBuf::from);
+    let compare_path = files
+        .get(1)
+        .filter(|_| compare)
+        .map(std::path::PathBuf::from);
     if let Err(error) = ffmpeg_next::init() {
         eprintln!("ommata: ffmpeg init failed: {error}");
     }
@@ -26,6 +36,10 @@ fn main() -> eframe::Result {
     // Start decoding the first image before the window and Vulkan device exist.
     let loader = app::Loader::new();
     let start = start_path.map(|path| app::resolve_start(&path, &loader));
+    let start = match compare_path {
+        Some(path) => start.map(|start| start.compared_with(path)),
+        None => start,
+    };
 
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
