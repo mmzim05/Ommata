@@ -557,7 +557,14 @@ impl Player {
             self.scrubbing = false;
             lock(&self.shared.drag).active = false;
         }
-        self.send_seek(time.clamp(0.0, self.duration().max(0.0)), exact);
+        // No further than the last frame: past it nothing is decoded, and the
+        // frame from before the seek would stay.
+        let frame = match &self.info {
+            Some(info) if self.has_video() && info.fps > 0.0 => 1.0 / info.fps,
+            _ => 0.0,
+        };
+        let end = (self.duration() - frame).max(0.0);
+        self.send_seek(time.clamp(0.0, end), exact);
         self.want_frame = true;
     }
 

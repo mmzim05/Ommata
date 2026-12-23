@@ -168,6 +168,13 @@ fn clamp_zoom(zoom: f32, fit_scale: f32) -> f32 {
 /// Padding inside the file name box, shown or edited.
 const NAME_MARGIN: Vec2 = vec2(6.0, 4.0);
 
+/// Typing a time to jump to, in place of the bottom bar's time.
+struct TimeEntry {
+    text: String,
+    /// Focus the field and select the time in it.
+    fresh: bool,
+}
+
 /// Renaming the current file in the top bar.
 struct Rename {
     name: String,
@@ -328,6 +335,7 @@ pub struct App {
     rebinding: Option<Rebind>,
     /// The new name being typed for the current file.
     rename: Option<Rename>,
+    time_entry: Option<TimeEntry>,
     meta_sender: Sender<Vec<(PathBuf, Meta)>>,
     meta_receiver: Receiver<Vec<(PathBuf, Meta)>>,
     /// Every tag used before, in any folder (see `tags::load_list`).
@@ -483,6 +491,7 @@ impl App {
             page: None,
             rebinding: None,
             rename: None,
+            time_entry: None,
             meta_sender,
             meta_receiver,
             tag_list: tags::load_list(),
@@ -755,6 +764,7 @@ impl eframe::App for App {
             || egui::Popup::is_any_open(&ctx)
             || self.page.is_some()
             || self.rename.is_some()
+            || self.time_entry.is_some()
             || text_field_focused(&ctx)
             || ctx.is_pointer_over_egui();
         let visible = pinned || now < self.chrome_until;
@@ -797,7 +807,9 @@ impl eframe::App for App {
                     self.tag_bar(&ctx, below, opacity);
                 }
             }
-            if !hide_progress {
+            if hide_progress {
+                self.time_entry = None;
+            } else {
                 self.bottom_bar(&ctx, opacity);
             }
         }

@@ -111,6 +111,30 @@ pub(crate) fn ellipsize(text: &str, max: usize) -> String {
     format!("{head}…{tail}")
 }
 
+/// The seconds in a time typed as `h:mm:ss`, `mm:ss` or plain seconds, with an
+/// optional fraction. `None` for anything else.
+pub(super) fn parse_time(text: &str) -> Option<f64> {
+    let parts: Vec<&str> = text.trim().split(':').collect();
+    if parts.len() > 3 {
+        return None;
+    }
+    let last = parts.len() - 1;
+    let mut total = 0.0;
+    for (index, part) in parts.iter().enumerate() {
+        // Rust's own number syntax also has signs, exponents and `inf`.
+        let allowed = |c: char| c.is_ascii_digit() || (index == last && c == '.');
+        if !part.chars().all(allowed) {
+            return None;
+        }
+        let value: f64 = part.parse().ok()?;
+        if index > 0 && value >= 60.0 {
+            return None;
+        }
+        total = total * 60.0 + value;
+    }
+    Some(total)
+}
+
 /// `m:ss.t`, or `h:mm:ss` from an hour up.
 pub(super) fn fmt_time(time: f64) -> String {
     let total = time.max(0.0) as u64;
@@ -119,5 +143,32 @@ pub(super) fn fmt_time(time: f64) -> String {
         format!("{hours}:{minutes:02}:{seconds:02}")
     } else {
         format!("{minutes}:{seconds:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_times_are_read() {
+        for (text, seconds) in [
+            ("90", 90.0),
+            ("1:30", 90.0),
+            ("90:00", 5400.0),
+            ("1:02:03", 3723.0),
+            (" 0:05.5 ", 5.5),
+        ] {
+            assert_eq!(parse_time(text), Some(seconds), "{text}");
+        }
+    }
+
+    #[test]
+    fn other_text_is_no_time() {
+        for text in [
+            "", ":", "1:", ":30", "abc", "-5", "1:75", "1:60:00", "1:2:3:4", "1.5:00", "inf", "1e3",
+        ] {
+            assert_eq!(parse_time(text), None, "{text}");
+        }
     }
 }

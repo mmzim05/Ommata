@@ -41,6 +41,7 @@ window, or go fullscreen. EXIF rotation is applied for you.
 
 Play and scrub even 4K video. Hover the seek bar to preview any moment, step frame by
 frame with `Alt+,` and `Alt+.`, and zoom in with the scroll wheel or `Alt+=` like on a photo.
+Click the time in the player bar to type one (`1:30`, `1:02:03` or seconds) and jump to it.
 
 Subtitles: the subtitles button in the player bar (or `Alt+S`) picks a film's own tracks
 (Blu-ray and DVD pictures, SubRip, ASS, WebVTT) or any `.srt`, `.ass` or `.vtt` file named

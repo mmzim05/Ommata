@@ -21,6 +21,8 @@ the new version.
 
 ### Added
 
+- Click the time in the video controls to type a time (`1:30`, `1:02:03` or seconds) and jump to
+  it (#68).
 - Settings, General: show text next to the icons of the annotation tools (#58).
 - Black bars baked in beside the picture (a 4:3 show in a 16:9 frame) are cropped away, as
   bars above and below it already were (#62).
@@ -29,6 +31,7 @@ the new version.
 
 - The annotation tools stay in place whichever tool is picked, and the bars no longer cover the
   top crop handles of a tall photo (#49).
+- Seeking past the end of a video shows its last frame instead of staying on the old one (#68).
 - The Annotate button works while cropping: it keeps the crop and opens the tools (#58).
 - Seek bar thumbnails no longer show a frame of the video opened before (#61).
 - 10-bit video no longer has a slight green cast: its colours are converted with constants for

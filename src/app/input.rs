@@ -4,6 +4,11 @@ use super::*;
 
 impl App {
     pub(super) fn keys(&mut self, ctx: &egui::Context) {
+        // Every key belongs to the time being typed. Its focus doesn't tell:
+        // egui has dropped it by now when Esc is pressed.
+        if self.time_entry.is_some() {
+            return;
+        }
         // The tag bar's keys close it even while its field has the cursor.
         if self.tag_bar && self.page.is_none() {
             let toggle = self.settings.keys.keys(Action::TagBar);

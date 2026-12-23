@@ -460,6 +460,8 @@ impl App {
     }
 
     pub(super) fn bottom_bar(&mut self, ctx: &egui::Context, opacity: f32) {
+        // Put back below while it is open, so it ends with the video.
+        let mut time_entry = self.time_entry.take();
         let Some(path) = self.current().cloned() else {
             return;
         };
@@ -560,15 +562,15 @@ impl App {
                         if icon(ui, play, "Play/pause (Space)").clicked() {
                             action = Some(BarAction::TogglePlay);
                         }
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} / {}",
-                                fmt_time(player.shown_time()),
-                                fmt_time(duration)
-                            ))
-                            .monospace()
-                            .size(12.0),
-                        );
+                        if let Some(time) = time_display(
+                            ui,
+                            time_width,
+                            &mut time_entry,
+                            player.shown_time(),
+                            duration,
+                        ) {
+                            action = Some(BarAction::Seek(time, true));
+                        }
                         let (timeline_action, hover) = timeline(
                             ui,
                             timeline_width,
@@ -611,6 +613,7 @@ impl App {
                 });
             });
         self.bottom_bar_top = Some(shown.response.rect.top());
+        self.time_entry = time_entry;
         if let Some(index) = picked {
             self.pick_subtitles(index);
         }
@@ -725,6 +728,64 @@ impl App {
             _ => {}
         }
     }
+}
+
+/// The time shown and the duration, `width` wide. A click turns them into a
+/// field for `entry`: Enter returns the time typed, if it is one, and Esc or
+/// clicking away cancels.
+fn time_display(
+    ui: &mut egui::Ui,
+    width: f32,
+    entry: &mut Option<TimeEntry>,
+    time: f64,
+    duration: f64,
+) -> Option<f64> {
+    let font = FontId::monospace(12.0);
+    let Some(typed) = entry else {
+        let text = format!("{} / {}", fmt_time(time), fmt_time(duration));
+        let label = egui::Label::new(egui::RichText::new(text).font(font))
+            .selectable(false)
+            .sense(Sense::click());
+        if hand(ui.add(label))
+            .on_hover_text("Type a time to jump to")
+            .clicked()
+        {
+            *entry = Some(TimeEntry {
+                text: fmt_time(time),
+                fresh: true,
+            });
+        }
+        return None;
+    };
+    let id = Id::unique("time entry");
+    let field = egui::TextEdit::singleline(&mut typed.text)
+        .id(id)
+        .font(font)
+        .margin(vec2(4.0, 2.0))
+        .min_size(vec2(width, ICON_SIZE))
+        .align(Align2::LEFT_CENTER)
+        .desired_width(width);
+    let response = ui.add(field);
+    if typed.fresh {
+        typed.fresh = false;
+        response.request_focus();
+        // Everything is selected, so typing replaces it.
+        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+            let range = egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(typed.text.chars().count()),
+            );
+            state.cursor.set_char_range(Some(range));
+            state.store(ui.ctx(), id);
+        }
+        return None;
+    }
+    if !response.lost_focus() {
+        return None;
+    }
+    let entered = ui.input(|input| input.key_pressed(Key::Enter));
+    let text = entry.take()?.text;
+    parse_time(&text).filter(|_| entered)
 }
 
 /// A row `pad` from the left whose items wrap within `room`; its width without
