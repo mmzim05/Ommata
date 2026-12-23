@@ -324,7 +324,11 @@ impl App {
     /// Each shows only while the pointer is over it, on a dark backing so it
     /// reads on any picture.
     pub(super) fn nav_arrows(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        if self.folder.files.len() < 2 || self.crop.is_some() || self.page.is_some() {
+        if self.folder.files.len() < 2
+            || self.crop.is_some()
+            || self.page.is_some()
+            || self.slideshow.on
+        {
             return;
         }
         let ctx = ui.ctx().clone();

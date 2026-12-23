@@ -408,12 +408,6 @@ impl App {
         if kind.is_some() && text_toggle(ui, "Edit", self.edit_bar, "Edit").clicked() {
             self.edit_bar = !self.edit_bar;
         }
-        if self.folder.files.len() > 1 {
-            let tip = self.tip("Slideshow", Action::Slideshow);
-            if icon_toggle(ui, Icon::Slideshow, self.slideshow.on, &tip).clicked() {
-                self.toggle_slideshow(ctx);
-            }
-        }
         if icon_toggle(ui, Icon::Tag, self.tag_bar, "Tags and rating (Ctrl+K)").clicked() {
             self.toggle_tag_bar();
         }
@@ -433,6 +427,12 @@ impl App {
         };
         if icon(ui, screen_icon, &screen_tip).clicked() {
             toggle_fullscreen(ctx);
+        }
+        if self.folder.files.len() > 1 {
+            let tip = self.tip("Slideshow", Action::Slideshow);
+            if icon_toggle(ui, Icon::Slideshow, self.slideshow.on, &tip).clicked() {
+                self.toggle_slideshow(ctx);
+            }
         }
         ui.add_space(8.0);
         if icon(ui, Icon::Settings, "Settings").clicked() {

@@ -42,10 +42,12 @@ pub struct Settings {
     pub slideshow_order: SlideshowOrder,
     /// Seconds a photo stays up in a slideshow.
     pub slideshow_seconds: f32,
-    /// Keep the top bar hidden during a slideshow.
-    pub slideshow_hide_top: bool,
-    /// Keep the progress bar hidden during a slideshow.
-    pub slideshow_hide_progress: bool,
+    /// Colour around the files of a slideshow.
+    pub slideshow_background: [u8; 3],
+    /// How a slideshow goes from one file to the next.
+    pub slideshow_transition: SlideshowTransition,
+    /// Seconds a transition takes; a cut takes none.
+    pub slideshow_transition_seconds: f32,
     /// Show text next to the icons of the annotation tools.
     pub tool_labels: bool,
 }
@@ -58,6 +60,27 @@ pub enum SlideshowOrder {
     /// By date (the file's modified time), from the open file.
     #[default]
     Sequential,
+}
+
+/// How a slideshow goes from one file to the next.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum SlideshowTransition {
+    #[default]
+    Cut,
+    Fade,
+    Slide,
+    /// Any of the others, chosen anew for each file.
+    Random,
+}
+
+impl SlideshowTransition {
+    /// Every transition, with its name in Settings.
+    pub const ALL: [(Self, &str); 4] = [
+        (Self::Cut, "Cut"),
+        (Self::Fade, "Fade"),
+        (Self::Slide, "Slide"),
+        (Self::Random, "Random"),
+    ];
 }
 
 /// Yellow subtitles, as the old Yellow style drew them.
@@ -97,8 +120,9 @@ impl Default for Settings {
             subtitle_background: 0.0,
             slideshow_order: SlideshowOrder::Sequential,
             slideshow_seconds: 5.0,
-            slideshow_hide_top: false,
-            slideshow_hide_progress: false,
+            slideshow_background: [0, 0, 0],
+            slideshow_transition: SlideshowTransition::Cut,
+            slideshow_transition_seconds: 1.0,
             tool_labels: false,
         }
     }
@@ -203,8 +227,21 @@ impl Settings {
                     settings.slideshow_seconds =
                         value.parse().unwrap_or(settings.slideshow_seconds);
                 }
-                "slideshow_hide_top" => settings.slideshow_hide_top = value == "true",
-                "slideshow_hide_progress" => settings.slideshow_hide_progress = value == "true",
+                "slideshow_background" => {
+                    settings.slideshow_background =
+                        parse_hex(value).unwrap_or(settings.slideshow_background);
+                }
+                "slideshow_transition" => {
+                    settings.slideshow_transition = SlideshowTransition::ALL
+                        .into_iter()
+                        .find(|(_, name)| name.eq_ignore_ascii_case(value))
+                        .map_or(settings.slideshow_transition, |(transition, _)| transition);
+                }
+                "slideshow_transition_seconds" => {
+                    settings.slideshow_transition_seconds = value
+                        .parse()
+                        .unwrap_or(settings.slideshow_transition_seconds);
+                }
                 "tool_labels" => settings.tool_labels = value == "true",
                 _ => {}
             }
@@ -221,6 +258,7 @@ impl Settings {
         self.subtitle_outline = self.subtitle_outline.clamp(0.0, 3.0);
         self.subtitle_background = self.subtitle_background.clamp(0.0, 1.0);
         self.slideshow_seconds = self.slideshow_seconds.clamp(1.0, 60.0);
+        self.slideshow_transition_seconds = self.slideshow_transition_seconds.clamp(0.2, 5.0);
         self
     }
 
@@ -247,7 +285,8 @@ impl Settings {
                  wave_max = {}\nwave_smooth = {}\nsubtitle_size = {}\nsubtitle_font = {}\n\
                  subtitle_color = {}\nsubtitle_outline_color = {}\nsubtitle_outline = {}\n\
                  subtitle_background = {}\nslideshow_order = {}\nslideshow_seconds = {}\n\
-                 slideshow_hide_top = {}\nslideshow_hide_progress = {}\ntool_labels = {}\n",
+                 slideshow_background = {}\nslideshow_transition = {}\n\
+                 slideshow_transition_seconds = {}\ntool_labels = {}\n",
                 self.check_updates,
                 self.waveform,
                 if self.wave_filled { "filled" } else { "bars" },
@@ -265,8 +304,9 @@ impl Settings {
                     SlideshowOrder::Sequential => "sequential",
                 },
                 self.slideshow_seconds,
-                self.slideshow_hide_top,
-                self.slideshow_hide_progress,
+                hex(self.slideshow_background),
+                format!("{:?}", self.slideshow_transition).to_lowercase(),
+                self.slideshow_transition_seconds,
                 self.tool_labels
             )
             + &self.keys.to_settings()
@@ -292,8 +332,9 @@ mod tests {
         settings.subtitle_background = 0.5;
         settings.slideshow_order = SlideshowOrder::Random;
         settings.slideshow_seconds = 8.0;
-        settings.slideshow_hide_top = true;
-        settings.slideshow_hide_progress = true;
+        settings.slideshow_background = [30, 60, 90];
+        settings.slideshow_transition = SlideshowTransition::Random;
+        settings.slideshow_transition_seconds = 2.5;
         settings.tool_labels = true;
         settings.keys.set(crate::keys::Action::Mute, Vec::new());
         assert_eq!(Settings::parse(&settings.to_text()), settings);

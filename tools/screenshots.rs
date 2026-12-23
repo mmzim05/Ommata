@@ -525,7 +525,7 @@ fn edit_bar_screenshots() {
 #[test]
 #[ignore]
 fn slideshow_screenshots() {
-    use ommata_ui::settings::SlideshowOrder;
+    use ommata_ui::settings::{SlideshowOrder, SlideshowTransition};
     let root = PathBuf::from(std::env::var("OMMATA_SHOTS").unwrap()).join("slideshow");
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
@@ -552,8 +552,8 @@ fn slideshow_screenshots() {
         let mut app = App::new(&creation, Loader::new(), None);
         app.settings.slideshow_seconds = 1.0;
         app.settings.slideshow_order = order;
-        app.settings.slideshow_hide_top = true;
-        app.settings.slideshow_hide_progress = true;
+        app.settings.slideshow_transition = SlideshowTransition::Random;
+        app.settings.slideshow_transition_seconds = 0.3;
         app.open_path(&ctx, &root.join("photo0.png"));
         let shot = root.with_file_name(format!("slideshow-{order:?}.png"));
         for _ in 0..30 {

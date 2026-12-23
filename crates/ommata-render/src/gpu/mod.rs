@@ -106,6 +106,22 @@ pub struct Gpu {
     grain: Option<GrainPasses>,
 }
 
+/// The screen texture as it was when `Gpu::take_screen` let go of it, shown
+/// through egui until it is dropped.
+pub struct KeptScreen {
+    _texture: wgpu::Texture,
+    id: TextureId,
+    renderer: Option<Arc<RwLock<egui_wgpu::Renderer>>>,
+}
+
+impl Drop for KeptScreen {
+    fn drop(&mut self) {
+        if let Some(renderer) = &self.renderer {
+            renderer.write().free_texture(&self.id);
+        }
+    }
+}
+
 impl Gpu {
     /// Set up on `device`, or explain why zero-copy video isn't available
     /// here. `renderer` is egui's, to show the screen texture with.
@@ -169,6 +185,18 @@ impl Gpu {
             None => TextureId::User(0),
         };
         self.screen = Some((texture, id));
+    }
+
+    /// Let go of the screen texture, which keeps its last frame, and draw what
+    /// comes next on a new one.
+    pub fn take_screen(&mut self) -> Option<KeptScreen> {
+        let (texture, id) = self.screen.take()?;
+        self.register();
+        Some(KeptScreen {
+            _texture: texture,
+            id,
+            renderer: self.renderer.clone(),
+        })
     }
 
     /// The egui id of the screen texture.

@@ -89,8 +89,9 @@ impl App {
             }
         }
         // Typing that no key took starts a tag: the tag bar opens with the
-        // text in its field, and typing carries on there.
-        if !handled && self.current().is_some() && self.crop.is_none() {
+        // text in its field, and typing carries on there. Not in a slideshow,
+        // which a stray key must not end.
+        if !handled && self.current().is_some() && self.crop.is_none() && !self.slideshow.on {
             let typed: String = ctx.input(|input| {
                 input
                     .events
@@ -217,6 +218,25 @@ impl App {
     /// Do what `action`'s key does.
     pub(super) fn run(&mut self, ctx: &egui::Context, action: Action) {
         let has_file = self.current().is_some();
+        // One mode at a time: a tool with controls of its own ends the
+        // slideshow, which has none. It holds fullscreen, so the key to leave
+        // that leaves the slideshow.
+        if self.slideshow.on {
+            match action {
+                Action::Fullscreen => {
+                    self.stop_slideshow(ctx, "Slideshow stopped");
+                    return;
+                }
+                Action::Crop
+                | Action::Trim
+                | Action::TrimStart
+                | Action::TrimEnd
+                | Action::JumpToTime
+                | Action::Rename
+                | Action::TagBar => self.stop_slideshow(ctx, "Slideshow stopped"),
+                _ => {}
+            }
+        }
         match action {
             Action::QuickTag(index) if has_file => self.toggle_quick_tag(ctx, usize::from(index)),
             Action::Rate(stars) if has_file => self.rate(ctx, stars as i8),

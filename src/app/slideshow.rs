@@ -2,7 +2,11 @@
 //! (unit-tested below); the rest only asks the app to move on.
 
 use super::*;
+use ommata_render::screen::KeptFrame;
 use std::collections::HashSet;
+
+/// How far from the top of the window the pointer shows the exit button.
+const EXIT_ZONE: f32 = 72.0;
 
 /// A slideshow's state while it runs.
 pub(super) struct Slideshow {
@@ -17,6 +21,54 @@ pub(super) struct Slideshow {
     /// When the shown photo came up.
     since: Option<(PathBuf, f64)>,
     rng: u64,
+    /// The change of files under way.
+    pub(super) transition: Option<Transition>,
+    /// The window was fullscreen before the slideshow made it so.
+    was_fullscreen: bool,
+}
+
+/// The change from one file to the next, drawn over both of them.
+pub(super) struct Transition {
+    kind: SlideshowTransition,
+    from: Drawn,
+    /// Keeps the frame of a video being left from being drawn over by the
+    /// next video.
+    _frame: Option<KeptFrame>,
+    /// When the next file had something to show; until then the old one stays.
+    started: Option<f64>,
+}
+
+/// How a transition draws one of its two files.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Pose {
+    opacity: f32,
+    /// Shift to the right, in window widths.
+    shift: f32,
+}
+
+/// The old and the new file `progress` (0 to 1) of the way through `kind`.
+fn poses(kind: SlideshowTransition, progress: f32) -> (Pose, Pose) {
+    let still = |opacity| Pose {
+        opacity,
+        shift: 0.0,
+    };
+    match kind {
+        // The new file fades in over the old one, which only then fades out
+        // where the new one doesn't cover it: the picture never dims halfway.
+        SlideshowTransition::Fade => (
+            still((2.0 - 2.0 * progress).min(1.0)),
+            still((2.0 * progress).min(1.0)),
+        ),
+        SlideshowTransition::Slide => {
+            let eased = progress * progress * (3.0 - 2.0 * progress);
+            let moved = |shift| Pose {
+                opacity: 1.0,
+                shift,
+            };
+            (moved(-eased), moved(1.0 - eased))
+        }
+        SlideshowTransition::Cut | SlideshowTransition::Random => (still(0.0), still(1.0)),
+    }
 }
 
 impl Default for Slideshow {
@@ -31,6 +83,8 @@ impl Default for Slideshow {
             upcoming: None,
             since: None,
             rng: seed | 1,
+            transition: None,
+            was_fullscreen: false,
         }
     }
 }
@@ -68,6 +122,15 @@ impl Slideshow {
         (value >> 33) as usize % below.max(1)
     }
 
+    /// The transition to use for `chosen` this time.
+    fn pick(&mut self, chosen: SlideshowTransition) -> SlideshowTransition {
+        use SlideshowTransition::{Cut, Fade, Random, Slide};
+        match chosen {
+            Random => [Cut, Fade, Slide][self.random(3)],
+            fixed => fixed,
+        }
+    }
+
     /// Begin a round at `current`.
     pub(super) fn start(&mut self, files: &[PathBuf], current: &Path, order: SlideshowOrder) {
         self.on = true;
@@ -86,6 +149,7 @@ impl Slideshow {
         self.on = false;
         self.upcoming = None;
         self.since = None;
+        self.transition = None;
     }
 
     /// The file after `current`, kept in `upcoming`. A file already chosen
@@ -176,8 +240,7 @@ impl App {
     /// Start the slideshow at the shown file, or stop it.
     pub(super) fn toggle_slideshow(&mut self, ctx: &egui::Context) {
         if self.slideshow.on {
-            self.slideshow.stop();
-            self.notify(ctx, "Slideshow stopped");
+            self.stop_slideshow(ctx, "Slideshow stopped");
             return;
         }
         let Some(current) = self.current().cloned() else {
@@ -194,13 +257,146 @@ impl App {
             self.notify(ctx, "A slideshow needs at least two photos or videos");
             return;
         }
+        // One mode at a time: the slideshow closes the tools.
         self.crop = None;
+        self.markup.cancel();
         self.markup.on = false;
+        self.edit_bar = false;
+        self.tag_bar = false;
+        self.rename = None;
+        self.time_entry = None;
+        self.toast = None;
+        self.slideshow.was_fullscreen =
+            ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+        if !self.slideshow.was_fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        }
         let order = self.settings.slideshow_order;
         self.slideshow.start(&self.folder.files, &current, order);
-        self.notify(ctx, "Slideshow started: Esc or F5 stops it");
         // The next file loads while this one shows.
         self.start_loads(ctx);
+    }
+
+    /// End the slideshow, say why, and give the window back its size.
+    pub(super) fn stop_slideshow(&mut self, ctx: &egui::Context, message: &str) {
+        self.slideshow.stop();
+        if !self.slideshow.was_fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+        self.notify(ctx, message);
+    }
+
+    /// The button that ends the slideshow, at the top right. It shows while the
+    /// pointer moves near the top of the window.
+    pub(super) fn slideshow_exit(&mut self, ctx: &egui::Context) {
+        let (now, near) = ctx.input(|input| {
+            let pointer = input.pointer.hover_pos();
+            let top = input.content_rect().top();
+            (input.time, pointer.is_some_and(|at| at.y < top + EXIT_ZONE))
+        });
+        let shown = self.slideshow.on && self.page.is_none() && near && now < self.chrome_until;
+        let opacity = ctx.animate_bool_with_time(Id::unique("slideshow exit"), shown, 0.15);
+        if opacity == 0.0 {
+            return;
+        }
+        let left = (self.chrome_until - now).max(0.0);
+        ctx.request_repaint_after(Duration::from_secs_f64(left));
+        let clicked = egui::Area::new(Id::unique("slideshow exit"))
+            .anchor(Align2::RIGHT_TOP, vec2(-16.0, 16.0))
+            .show(ctx, |ui| {
+                ui.set_opacity(opacity);
+                let (rect, response) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Leave the slideshow")
+                });
+                // On a dark backing, so it reads on any picture.
+                let backing = if response.hovered() { 210 } else { 150 };
+                ui.painter()
+                    .circle_filled(rect.center(), 20.0, Color32::from_black_alpha(backing));
+                let stroke = Stroke::new(2.0, Color32::WHITE);
+                for side in [-1.0, 1.0] {
+                    let arm = vec2(6.0, 6.0 * side);
+                    ui.painter()
+                        .line_segment([rect.center() - arm, rect.center() + arm], stroke);
+                }
+                hand(response)
+                    .on_hover_text("Leave the slideshow (Esc)")
+                    .clicked()
+            })
+            .inner;
+        if clicked && self.slideshow.on {
+            self.stop_slideshow(ctx, "Slideshow stopped");
+        }
+    }
+
+    /// Whether the current file has something to show, if only an error.
+    fn picture_ready(&self) -> bool {
+        let Some(path) = self.current() else {
+            return true;
+        };
+        match library::kind(path) {
+            Some(Kind::Image) => !matches!(self.images.get(path), None | Some(Slot::Loading)),
+            _ => {
+                self.posters.get(path).is_some_and(Option::is_some)
+                    || self.player.as_ref().is_some_and(|(open, player)| {
+                        open == path
+                            && (player.has_frame()
+                                || player.error.is_some()
+                                || player.at_end()
+                                || (player.info.is_some() && !player.has_video()))
+                    })
+            }
+        }
+    }
+
+    /// The canvas, with the file just left on it during a transition.
+    pub(super) fn show_canvas(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let ready = self.picture_ready();
+        let now = ui.input(|input| input.time);
+        let seconds = f64::from(self.settings.slideshow_transition_seconds);
+        let Some(transition) = &mut self.slideshow.transition else {
+            self.canvas(ui, rect);
+            return;
+        };
+        if ready && transition.started.is_none() {
+            transition.started = Some(now);
+        }
+        let progress = transition
+            .started
+            .map_or(0.0, |started| (now - started) / seconds) as f32;
+        ui.ctx().request_repaint();
+        if progress >= 1.0 {
+            self.slideshow.transition = None;
+            self.canvas(ui, rect);
+            return;
+        }
+        let (old, new) = poses(transition.kind, progress);
+        let mut painter = ui.painter().clone();
+        painter.set_opacity(old.opacity);
+        let mut shape = transition.from.shape.clone();
+        shape.translate(vec2(old.shift * rect.width(), 0.0));
+        painter.add(shape);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            ui.set_opacity(new.opacity);
+            self.canvas(ui, rect.translate(vec2(new.shift * rect.width(), 0.0)));
+        });
+    }
+
+    /// Go from the picture just left to the new file with a transition.
+    fn begin_transition(&mut self) {
+        let kind = self.slideshow.pick(self.settings.slideshow_transition);
+        if kind == SlideshowTransition::Cut {
+            return;
+        }
+        self.slideshow.transition = self.held.take().map(|from| Transition {
+            kind,
+            _frame: from
+                .player
+                .is_some()
+                .then(|| self.view.keep_frame(self.gpu.as_mut())),
+            from,
+            started: None,
+        });
     }
 
     /// Whether the slideshow must wait: the user is working on the file.
@@ -222,10 +418,11 @@ impl App {
             return;
         }
         let Some(path) = self.current().cloned() else {
-            self.slideshow.stop();
+            self.stop_slideshow(ctx, "Slideshow stopped: no file to show");
             return;
         };
-        if self.slideshow_held(ctx) {
+        // A photo's time starts once it is fully there.
+        if self.slideshow_held(ctx) || self.slideshow.transition.is_some() {
             self.slideshow.restart_photo();
             return;
         }
@@ -246,11 +443,15 @@ impl App {
                 _ => false,
             },
             Some(Kind::Video | Kind::Audio) => {
-                !self.trim_mode
-                    && self
-                        .player
-                        .as_ref()
-                        .is_some_and(|(open, player)| *open == path && player.at_end())
+                // A trimmed video ends where its trim does, paused.
+                let end = self.trims.get(&path).filter(|_| self.trim_mode);
+                self.player.as_ref().is_some_and(|(open, player)| {
+                    *open == path
+                        && (player.at_end()
+                            || end.is_some_and(|trim| {
+                                player.paused && player.position >= trim.end - 0.05
+                            }))
+                })
             }
             None => true,
         };
@@ -259,13 +460,13 @@ impl App {
         }
         let order = self.settings.slideshow_order;
         let Some(next) = self.slideshow.advance(&self.folder.files, &path, order) else {
-            self.slideshow.stop();
-            self.notify(ctx, "Slideshow stopped: no other file to show");
+            self.stop_slideshow(ctx, "Slideshow stopped: no other file to show");
             return;
         };
         if let Some(index) = self.folder.files.iter().position(|file| *file == next) {
             self.folder.last_step = 1;
             self.go(ctx, index);
+            self.begin_transition();
         }
     }
 }
@@ -372,6 +573,40 @@ mod tests {
             .advance(&fewer, &fewer[0], SlideshowOrder::Sequential)
             .unwrap();
         assert_eq!(next, PathBuf::from("c.jpg"));
+    }
+
+    #[test]
+    fn transitions_go_from_the_old_file_to_the_new() {
+        for kind in [SlideshowTransition::Fade, SlideshowTransition::Slide] {
+            let gone = |pose: Pose| pose.opacity == 0.0 || pose.shift.abs() >= 1.0;
+            let full = Pose {
+                opacity: 1.0,
+                shift: 0.0,
+            };
+            let (old, new) = poses(kind, 0.0);
+            assert!(old == full && gone(new), "{kind:?} start: {old:?} {new:?}");
+            let (old, new) = poses(kind, 1.0);
+            assert!(gone(old) && new == full, "{kind:?} end: {old:?} {new:?}");
+            // One of the two always covers the background.
+            for step in 0..=10 {
+                let (old, new) = poses(kind, step as f32 / 10.0);
+                assert!(old.opacity == 1.0 || new.opacity == 1.0, "{kind:?} {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_random_transition_is_one_of_the_others() {
+        let mut show = Slideshow::default();
+        let mut seen = Vec::new();
+        for _ in 0..200 {
+            let kind = show.pick(SlideshowTransition::Random);
+            assert_ne!(kind, SlideshowTransition::Random);
+            if !seen.contains(&kind) {
+                seen.push(kind);
+            }
+        }
+        assert_eq!(seen.len(), 3);
     }
 
     #[test]

@@ -25,7 +25,7 @@ use ommata_ui::crop_ui::{self, CropChoice, EditAction, EditTips};
 use ommata_ui::fonts;
 use ommata_ui::keys::{self, Action, Chord, Keymap};
 use ommata_ui::markup::{self, Markup};
-use ommata_ui::settings::{Settings, SlideshowOrder};
+use ommata_ui::settings::{Settings, SlideshowOrder, SlideshowTransition};
 use ommata_ui::tags::{self, Filter};
 use ommata_ui::theme::{Theme, lerp};
 use ommata_ui::widgets::{
@@ -777,8 +777,10 @@ impl eframe::App for App {
             || self.time_entry.is_some()
             || text_field_focused(&ctx)
             || ctx.is_pointer_over_egui();
-        let visible = pinned || now < self.chrome_until;
-        if !visible {
+        let awake = pinned || now < self.chrome_until;
+        // A slideshow has no bars at all.
+        let visible = awake && !self.slideshow.on;
+        if !awake {
             ctx.set_cursor_icon(CursorIcon::None);
         } else if !pinned {
             let left = (self.chrome_until - now).max(0.0);
@@ -792,23 +794,17 @@ impl eframe::App for App {
             .is_some_and(|path| library::kind(path) == Some(Kind::Video));
         let lit = ctx.animate_bool_with_time(Id::unique("lit borders"), visible || !playing, 0.6);
         let background = lerp(Color32::BLACK, self.theme.palette.bg, lit);
+        let show = ctx.animate_bool_with_time(Id::unique("show"), self.slideshow.on, 0.6);
+        let [red, green, blue] = self.settings.slideshow_background;
+        let background = lerp(background, Color32::from_rgb(red, green, blue), show);
         let rect = ui.max_rect();
         ui.painter().rect_filled(rect, 0.0, background);
-        self.canvas(ui, rect);
+        self.show_canvas(ui, rect);
         self.nav_arrows(ui, rect);
 
         self.bottom_bar_top = None;
-        // A slideshow can keep the bars away altogether.
-        let (hide_top, hide_progress) = (
-            self.slideshow.on && self.settings.slideshow_hide_top,
-            self.slideshow.on && self.settings.slideshow_hide_progress,
-        );
         if opacity > 0.0 {
-            let top = if hide_top {
-                None
-            } else {
-                self.top_bar(&ctx, opacity)
-            };
+            let top = self.top_bar(&ctx, opacity);
             self.top_bar_bottom = top;
             if let Some(bottom) = top {
                 self.edit_bar(&ctx, bottom, opacity);
@@ -817,12 +813,9 @@ impl eframe::App for App {
                     self.tag_bar(&ctx, below, opacity);
                 }
             }
-            if hide_progress {
-                self.time_entry = None;
-            } else {
-                self.bottom_bar(&ctx, opacity);
-            }
+            self.bottom_bar(&ctx, opacity);
         }
+        self.slideshow_exit(&ctx);
         self.update_card(&ctx);
         self.toast(&ctx);
         self.quit_dialog(&ctx);

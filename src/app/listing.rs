@@ -282,6 +282,7 @@ impl App {
         self.crop = None;
         self.markup.cancel();
         self.drag = None;
+        self.slideshow.transition = None;
         let path = self.folder.files[self.folder.index].clone();
         self.trim_mode = self.trims.contains_key(&path);
 

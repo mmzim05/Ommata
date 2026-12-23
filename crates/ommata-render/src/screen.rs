@@ -2,7 +2,7 @@
 //! decoders produce into egui textures, and draws the player's frames
 //! through its `Screen` trait.
 
-use crate::gpu::Gpu;
+use crate::gpu::{Gpu, KeptScreen};
 use egui::{self, Color32, ColorImage, TextureHandle, TextureId, TextureOptions, Vec2};
 use ommata_core::bitmap::Bitmap;
 use ommata_core::waker::Waker;
@@ -65,7 +65,22 @@ pub struct VideoView {
     previews: HashMap<(u64, i64), TextureHandle>,
 }
 
+/// The last frame of a video, still shown while another video plays.
+pub struct KeptFrame {
+    _cpu: Option<TextureHandle>,
+    _gpu: Option<KeptScreen>,
+}
+
 impl VideoView {
+    /// Keep the frame on screen as it is; the next one goes to a new texture.
+    pub fn keep_frame(&mut self, gpu: Option<&mut Gpu>) -> KeptFrame {
+        self.shown = None;
+        KeptFrame {
+            _cpu: self.cpu_texture.take(),
+            _gpu: gpu.and_then(Gpu::take_screen),
+        }
+    }
+
     /// The texture holding the frame on screen, once one has been drawn.
     pub fn texture(&self) -> Option<TextureId> {
         self.shown
