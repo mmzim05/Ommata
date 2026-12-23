@@ -103,9 +103,7 @@ impl App {
                     .collect()
             });
             if !typed.trim().is_empty() {
-                self.tag_bar = true;
-                self.markup.on = false;
-                self.focus_tag_input = true;
+                self.open_tag_bar(ctx);
                 self.tag_input.push_str(&typed);
             }
         }
@@ -218,22 +216,20 @@ impl App {
     /// Do what `action`'s key does.
     pub(super) fn run(&mut self, ctx: &egui::Context, action: Action) {
         let has_file = self.current().is_some();
-        // One mode at a time: a tool with controls of its own ends the
-        // slideshow, which has none. It holds fullscreen, so the key to leave
-        // that leaves the slideshow.
+        // What needs controls ends the slideshow, which has none (crop and tags
+        // do so in `enter`). It holds fullscreen, so the key to leave that
+        // leaves the slideshow.
         if self.slideshow.on {
             match action {
                 Action::Fullscreen => {
                     self.stop_slideshow(ctx, "Slideshow stopped");
                     return;
                 }
-                Action::Crop
-                | Action::Trim
+                Action::Trim
                 | Action::TrimStart
                 | Action::TrimEnd
                 | Action::JumpToTime
-                | Action::Rename
-                | Action::TagBar => self.stop_slideshow(ctx, "Slideshow stopped"),
+                | Action::Rename => self.stop_slideshow(ctx, "Slideshow stopped"),
                 _ => {}
             }
         }
@@ -245,7 +241,7 @@ impl App {
                 let label = tags::LABELS[usize::from(index)].0;
                 self.set_label(ctx, label);
             }
-            Action::TagBar if has_file => self.toggle_tag_bar(),
+            Action::TagBar if has_file => self.toggle_tag_bar(ctx),
             Action::CopyTags if has_file => self.copy_tags(ctx),
             Action::PasteTags if has_file => self.paste_tags(ctx, false),
             Action::PasteTagsReplace if has_file => self.paste_tags(ctx, true),
@@ -303,7 +299,7 @@ impl App {
             Action::Trash => self.ask_trash(ctx),
             Action::Rename => self.start_rename(),
             Action::Crop if self.crop.is_some() => self.apply_crop(),
-            Action::Crop => self.start_crop(),
+            Action::Crop => self.start_crop(ctx),
             Action::RotateRight => self.rotate(true),
             Action::RotateLeft => self.rotate(false),
             Action::Flip => self.flip(),

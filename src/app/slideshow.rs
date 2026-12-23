@@ -257,12 +257,7 @@ impl App {
             self.notify(ctx, "A slideshow needs at least two photos or videos");
             return;
         }
-        // One mode at a time: the slideshow closes the tools.
-        self.crop = None;
-        self.markup.cancel();
-        self.markup.on = false;
-        self.edit_bar = false;
-        self.tag_bar = false;
+        self.enter(ctx, Mode::Slideshow);
         self.rename = None;
         self.time_entry = None;
         self.toast = None;

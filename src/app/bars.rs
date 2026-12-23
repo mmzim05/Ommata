@@ -153,7 +153,7 @@ impl App {
                     let tips = self.edit_tips();
                     let cropping = self.crop.is_some();
                     let action = crop_ui::edit_buttons(ui, &tips.as_ref(), cropping);
-                    self.run_edit(action);
+                    self.run_edit(ctx, action);
                 }
                 if self.can_annotate() {
                     let tip = "Annotate: draw, add lines and shapes";
@@ -167,7 +167,7 @@ impl App {
                 if kind == Some(Kind::Video) {
                     let tips = self.edit_tips();
                     let action = crop_ui::rotate_buttons(ui, &tips.as_ref());
-                    self.run_edit(action);
+                    self.run_edit(ctx, action);
                 }
                 self.trim_button(ctx, ui);
             }
@@ -176,14 +176,18 @@ impl App {
     }
 
     /// Show or hide the tag bar; shown, its field takes the cursor.
-    pub(super) fn toggle_tag_bar(&mut self) {
-        self.tag_bar = !self.tag_bar;
-        self.focus_tag_input = self.tag_bar;
+    pub(super) fn toggle_tag_bar(&mut self, ctx: &egui::Context) {
         if self.tag_bar {
-            // One mode at a time: the tags replace the annotation tools.
-            self.markup.cancel();
-            self.markup.on = false;
+            self.tag_bar = false;
+        } else {
+            self.open_tag_bar(ctx);
         }
+    }
+
+    pub(super) fn open_tag_bar(&mut self, ctx: &egui::Context) {
+        self.enter(ctx, Mode::Tags);
+        self.tag_bar = true;
+        self.focus_tag_input = true;
     }
 
     /// The tag bar, just under the top bar at `top`: rating, label, a field
@@ -298,7 +302,7 @@ impl App {
         }
         let meta = self.meta_of(path);
         match tags::summary(ui, &meta, palette) {
-            Some(tags::SummaryClick::TagBar) => self.toggle_tag_bar(),
+            Some(tags::SummaryClick::TagBar) => self.toggle_tag_bar(ctx),
             Some(tags::SummaryClick::EditTags) => self.page = Some(Page::Tags),
             None => {}
         }
@@ -362,13 +366,13 @@ impl App {
     }
 
     /// Do what a click in the edit bar asked for.
-    pub(super) fn run_edit(&mut self, action: Option<EditAction>) {
+    pub(super) fn run_edit(&mut self, ctx: &egui::Context, action: Option<EditAction>) {
         match action {
             Some(EditAction::RotateLeft) => self.rotate(false),
             Some(EditAction::RotateRight) => self.rotate(true),
             Some(EditAction::Flip) => self.flip(),
             Some(EditAction::ToggleCrop) if self.crop.is_some() => self.apply_crop(),
-            Some(EditAction::ToggleCrop) => self.start_crop(),
+            Some(EditAction::ToggleCrop) => self.start_crop(ctx),
             None => {}
         }
     }
@@ -406,10 +410,10 @@ impl App {
             return;
         }
         if kind.is_some() && text_toggle(ui, "Edit", self.edit_bar, "Edit").clicked() {
-            self.edit_bar = !self.edit_bar;
+            self.toggle_edit_bar(ctx);
         }
         if icon_toggle(ui, Icon::Tag, self.tag_bar, "Tags and rating (Ctrl+K)").clicked() {
-            self.toggle_tag_bar();
+            self.toggle_tag_bar(ctx);
         }
         if (dirty || self.job.is_some()) && !self.save_beside {
             ui.separator();

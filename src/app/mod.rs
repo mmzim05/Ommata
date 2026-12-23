@@ -168,6 +168,16 @@ fn clamp_zoom(zoom: f32, fit_scale: f32) -> f32 {
 /// Padding inside the file name box, shown or edited.
 const NAME_MARGIN: Vec2 = vec2(6.0, 4.0);
 
+/// What can be open over a file, one at a time (see `App::enter`).
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// The edit bar and its tools: crop and annotate.
+    Edit,
+    /// The tag bar.
+    Tags,
+    Slideshow,
+}
+
 /// Typing a time to jump to, in place of the bottom bar's time.
 struct TimeEntry {
     text: String,
@@ -809,8 +819,7 @@ impl eframe::App for App {
             if let Some(bottom) = top {
                 self.edit_bar(&ctx, bottom, opacity);
                 if self.tag_bar {
-                    let below = bottom + self.edit_bar_extent();
-                    self.tag_bar(&ctx, below, opacity);
+                    self.tag_bar(&ctx, bottom, opacity);
                 }
             }
             self.bottom_bar(&ctx, opacity);

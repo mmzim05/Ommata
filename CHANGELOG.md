@@ -14,6 +14,8 @@ the new version.
 - The annotation bar follows the theme, uses the icons other drawing apps have, and wraps to fit
   narrow windows. Right-clicking a tool opens its list, lists show icons, and colours come from
   one button with presets and a colour wheel (#58).
+- Only one of the edit bar, the tag bar and a slideshow is open at a time: opening one closes the
+  others. A crop in progress is kept (#52).
 - A slideshow goes fullscreen on its own, hides every bar and closes the open tools. Leave it with
   `Esc`, or with the button that appears when the pointer is at the top; the window goes back to
   how it was. The settings to hide the bars are gone, and the slideshow button now sits next to
