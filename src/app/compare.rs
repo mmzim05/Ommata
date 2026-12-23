@@ -595,6 +595,9 @@ impl App {
                 let side = compare.tagged_side(ctx, false);
                 compare.toggle_tags(side);
             }
+            (Action::JumpToTime, Some(pair)) => {
+                self.time_entry = pair.is_open().then(|| TimeEntry::at(shown_time(pair)));
+            }
             (Action::Mute, Some(pair)) => pair.muted = !pair.muted,
             (Action::VolumeUp, Some(pair)) => change_volume(pair, 0.05),
             (Action::VolumeDown, Some(pair)) => change_volume(pair, -0.05),
@@ -608,6 +611,11 @@ impl App {
         }
         true
     }
+}
+
+/// Where the seek bar of two videos stands: it starts with the earlier one.
+pub(super) fn shown_time(pair: &Pair) -> f64 {
+    pair.time() - pair.span().0
 }
 
 fn change_volume(pair: &mut Pair, change: f32) {

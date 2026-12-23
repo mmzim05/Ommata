@@ -68,7 +68,7 @@ pub enum Icon {
     /// A pencil: the freehand tool.
     Pencil,
     Highlighter,
-    /// A diagonal line with an arrowhead.
+    /// A diagonal line.
     LineTool,
     /// A square and a circle.
     ShapeTool,
@@ -123,6 +123,8 @@ const LABEL_GAP: f32 = 8.0;
 pub struct ListButton<'a> {
     /// Text beside the icon, when the user wants labels.
     pub label: Option<&'a str>,
+    /// The least width the label takes.
+    pub label_room: f32,
     pub selected: bool,
     pub tip: &'a str,
     /// A click anywhere on the button opens the list (a choice of a value).
@@ -140,7 +142,14 @@ pub fn label_button(
     tip: &str,
 ) -> egui::Response {
     let paint = |painter: &egui::Painter, center, color| paint_icon(painter, icon, center, color);
-    hand(draw_button(ui, paint, label, selected, false)).on_hover_text(tip)
+    hand(draw_button(
+        ui,
+        paint,
+        label.map(|text| (text, 0.0)),
+        selected,
+        false,
+    ))
+    .on_hover_text(tip)
 }
 
 /// A button with a list under it: the arrow, or a right click anywhere on the
@@ -151,7 +160,8 @@ pub fn list_button(
     button: ListButton,
     list: impl FnOnce(&mut egui::Ui),
 ) -> bool {
-    let response = draw_button(ui, paint, button.label, button.selected, true);
+    let label = button.label.map(|text| (text, button.label_room));
+    let response = draw_button(ui, paint, label, button.selected, true);
     let response = hand(response).on_hover_text(button.tip);
     let on_arrow = response
         .interact_pointer_pos()
@@ -173,11 +183,7 @@ pub fn icon_item(
     text: &str,
     selected: bool,
 ) -> egui::Response {
-    let galley = ui.painter().layout_no_wrap(
-        text.to_owned(),
-        egui::TextStyle::Button.resolve(ui.style()),
-        Color32::PLACEHOLDER,
-    );
+    let galley = label_galley(ui, text);
     // Every entry as wide as the widest, which the list learns as it draws.
     let need = ICON_SIZE + galley.size().x + 2.0 * LABEL_GAP;
     let id = ui.scope_id().with("entry width");
@@ -210,24 +216,32 @@ pub fn icon_item(
     hand(response)
 }
 
-/// The button of an icon, its optional text and optional arrow.
+/// The width of `text` as a button's label.
+pub fn label_width(ui: &egui::Ui, text: &str) -> f32 {
+    label_galley(ui, text).size().x
+}
+
+fn label_galley(ui: &egui::Ui, text: &str) -> std::sync::Arc<egui::Galley> {
+    ui.painter().layout_no_wrap(
+        text.to_owned(),
+        egui::TextStyle::Button.resolve(ui.style()),
+        Color32::PLACEHOLDER,
+    )
+}
+
+/// The button of an icon, its optional text (with the least width that takes)
+/// and optional arrow.
 fn draw_button(
     ui: &mut egui::Ui,
     paint: impl FnOnce(&egui::Painter, Pos2, Color32),
-    label: Option<&str>,
+    label: Option<(&str, f32)>,
     selected: bool,
     arrow: bool,
 ) -> egui::Response {
-    let galley = label.map(|text| {
-        ui.painter().layout_no_wrap(
-            text.to_owned(),
-            egui::TextStyle::Button.resolve(ui.style()),
-            Color32::PLACEHOLDER,
-        )
-    });
+    let galley = label.map(|(text, room)| (label_galley(ui, text), room));
     let text_width = galley
         .as_ref()
-        .map_or(0.0, |galley| galley.size().x + LABEL_GAP);
+        .map_or(0.0, |(galley, room)| galley.size().x.max(*room) + LABEL_GAP);
     let arrow_width = if arrow { ARROW_WIDTH } else { 0.0 };
     let size = vec2(ICON_SIZE + text_width + arrow_width, ICON_SIZE);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -245,7 +259,7 @@ fn draw_button(
         pos2(rect.left() + ICON_SIZE / 2.0, rect.center().y),
         color,
     );
-    if let Some(galley) = galley {
+    if let Some((galley, _)) = galley {
         let at = pos2(
             rect.left() + ICON_SIZE - 4.0,
             rect.center().y - galley.size().y / 2.0,
@@ -395,12 +409,7 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Colo
             );
         }
         Icon::LineTool => {
-            // A diagonal arrow with an open head, as other drawing apps have.
             painter.line_segment([at(-6.5, 6.5), at(6.5, -6.5)], stroke);
-            painter.add(Shape::line(
-                vec![at(-0.5, -7.0), at(7.0, -7.0), at(7.0, 0.5)],
-                stroke,
-            ));
         }
         Icon::ShapeTool => {
             painter.rect_stroke(

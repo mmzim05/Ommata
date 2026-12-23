@@ -41,6 +41,7 @@ window, or go fullscreen. EXIF rotation is applied for you.
 
 Play and scrub even 4K video. Hover the seek bar to preview any moment, step frame by
 frame with `Alt+,` and `Alt+.`, and zoom in with the scroll wheel or `Alt+=` like on a photo.
+Click the time in the player bar, or press `T`, to type one (`1:30`, `1:02:03` or seconds) and jump to it.
 
 Subtitles: the subtitles button in the player bar (or `Alt+S`) picks a film's own tracks
 (Blu-ray and DVD pictures, SubRip, ASS, WebVTT) or any `.srt`, `.ass` or `.vtt` file named
@@ -77,7 +78,7 @@ up.
 ### Annotate
 
 The pen button in a photo's edit tools opens the annotation tools: a pencil, a highlighter,
-lines and arrows (with an arrow, open arrow or dot at either end), shapes (rectangle,
+lines (plain, or with an arrow, open arrow or dot at either end), shapes (rectangle,
 ellipse, triangle, diamond; outlined, or filled too) and two erasers, one that removes a
 whole mark with a click and one that rubs out part of it. Pick a colour, width and
 opacity; lines and outlines can be solid, dashed or dotted. Hold `Shift` to snap a line to
@@ -213,7 +214,8 @@ reporting a problem. Settings are behind the gear in the top bar, or on the star
 
 These are the defaults. To change a key, open Settings and click it under **Keybinds**.
 Keys that type a character take `Alt` (or `Ctrl`), so typing while a file is open starts a
-tag in the tag bar.
+tag in the tag bar. Only `T` is taken, and only in a video: press `Ctrl+K` first to type a tag
+that starts with it.
 
 | Browse        |                    | View                    |                             |
 | ------------- | ------------------ | ----------------------- | --------------------------- |
@@ -235,6 +237,7 @@ tag in the tag bar.
 | `Alt+I` `Alt+O`  | Set trim start / end      |                       |                            |
 | `Esc`            | Leave trim                |                       |                            |
 | `Alt+S`          | Next subtitles / off      |                       |                            |
+| `T`              | Type a time to jump to    |                       |                            |
 
 | Save           |                                                     |
 | -------------- | --------------------------------------------------- |

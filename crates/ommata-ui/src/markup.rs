@@ -2,7 +2,9 @@
 //! the layer drawn over the photo. The marks themselves live in `annotate`.
 
 use crate::theme::lerp;
-use crate::widgets::{Icon, ListButton, hand, icon_item, label_button, list_button, paint_icon};
+use crate::widgets::{
+    Icon, ListButton, hand, icon_item, label_button, label_width, list_button, paint_icon,
+};
 use egui::{
     self, Color32, CursorIcon, Pos2, Rect, Response, TextureHandle, TextureOptions, Ui, Vec2, pos2,
     vec2,
@@ -22,12 +24,9 @@ const PICK_REACH: f32 = 6.0;
 const HIGHLIGHT_OPACITY: f32 = 0.4;
 /// Widths are shown in thousandths of the photo's shorter side.
 const WIDTH_UNIT: f32 = 0.001;
-/// The widest the bar gets while the tools are open: its items flow along
-/// it and wrap, so a wide window gets no more than the items need.
-const BAR_WIDTH: f32 = 900.0;
-/// The same with text beside the icons.
-const BAR_WIDTH_LABELS: f32 = 1100.0;
 const SLIDER_WIDTH: f32 = 96.0;
+/// Fits "100.0%".
+const VALUE_WIDTH: f32 = 64.0;
 /// The room a slider with its value and name needs on a line.
 const SLIDER_ROOM: f32 = SLIDER_WIDTH + 150.0;
 const COLORS: [Color32; 7] = [
@@ -61,7 +60,7 @@ impl Tool {
         match self {
             Tool::Pencil => "Pencil",
             Tool::Highlighter => "Highlighter",
-            Tool::Line => "Line and arrow",
+            Tool::Line => "Line",
             Tool::Shape => "Shape",
             Tool::Eraser => "Object eraser",
             Tool::Rub => "Rubber",
@@ -83,7 +82,7 @@ impl Tool {
         match self {
             Tool::Pencil => "Pencil",
             Tool::Highlighter => "Highlighter",
-            Tool::Line => "Line and arrow (Shift snaps the angle)",
+            Tool::Line => "Line (Shift snaps the angle)",
             Tool::Shape => "Shape (Shift keeps it square)",
             Tool::Eraser => "Eraser: remove a whole mark",
             Tool::Rub => "Rubber: rub out part of a mark",
@@ -200,7 +199,7 @@ impl Default for Markup {
             rub_width: 20.0 * WIDTH_UNIT,
             style: LineStyle::Solid,
             start: End::None,
-            end: End::Arrow,
+            end: End::None,
             shape: ShapeKind::Rectangle,
             filled: false,
             fill: COLORS[2],
@@ -243,15 +242,10 @@ impl Markup {
 
     // ---- bar -------------------------------------------------------------------
 
-    /// The width the bar takes while the tools are open.
-    pub fn bar_width(labels: bool) -> f32 {
-        if labels { BAR_WIDTH_LABELS } else { BAR_WIDTH }
-    }
-
-    /// The tools, colours and the options of the tool in use, with text beside
-    /// the icons when `labels`. They flow on in `ui`, which wraps, so the bar
-    /// has no gaps wider than an item.
-    pub fn bar(
+    /// The tools, undo and the colour, with text beside the icons when
+    /// `labels`. This row is equally wide whatever the tool; what belongs to
+    /// the tool in use is in `options`.
+    pub fn tools(
         &mut self,
         ui: &mut Ui,
         can_undo: bool,
@@ -281,8 +275,6 @@ impl Markup {
         }
         ui.separator();
         color_button(ui, &mut self.color, "Colour");
-        ui.separator();
-        self.options(ui, labels);
         command
     }
 
@@ -297,8 +289,11 @@ impl Markup {
                 chosen = Some(*only);
             }
         } else {
+            // As wide as the longest name, so a pick moves no other tool.
+            let names = group.iter().map(|tool| tool.name());
             let button = ListButton {
                 label,
+                label_room: names.map(|name| label_width(ui, name)).fold(0.0, f32::max),
                 selected,
                 tip: shown.tip(),
                 whole: false,
@@ -367,7 +362,8 @@ impl Markup {
         }
     }
 
-    fn options(&mut self, ui: &mut Ui, labels: bool) {
+    /// The options of the tool in use.
+    pub fn options(&mut self, ui: &mut Ui, labels: bool) {
         match self.tool {
             Tool::Pencil => {
                 width_slider(ui, "Width", &mut self.pencil_width);
@@ -625,14 +621,14 @@ fn color_image(bitmap: Bitmap) -> egui::ColorImage {
     egui::ColorImage::new(bitmap.size, pixels)
 }
 
-/// The bar's widgets in the theme: a rail that shows, and buttons no wider
-/// than the colour swatches.
+/// The bar's widgets in the theme: a rail that shows, and room for the longest
+/// slider value, so the centred options don't shift while one is dragged.
 pub fn themed(ui: &mut Ui) {
     let ground = ui.visuals().window_fill;
     let ink = ui.visuals().text_color();
     let spacing = ui.spacing_mut();
     spacing.slider_width = SLIDER_WIDTH;
-    spacing.interact_size.x = 24.0;
+    spacing.interact_size.x = VALUE_WIDTH;
     let widgets = &mut ui.visuals_mut().widgets;
     widgets.inactive.bg_fill = lerp(ground, ink, 0.2);
     widgets.hovered.bg_fill = lerp(ground, ink, 0.3);
@@ -857,6 +853,7 @@ fn picker<T: Copy + PartialEq>(
     let (glyph, name) = look(*value);
     let button = ListButton {
         label: labels.then_some(name),
+        label_room: 0.0,
         selected: false,
         tip: &format!("{title}: {name}"),
         whole: true,

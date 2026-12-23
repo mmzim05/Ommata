@@ -1,7 +1,8 @@
 //! What compare mode draws: the two panes and the bars over them.
 
+use super::bars::{time_display, time_width};
 use super::canvas::VideoPicture;
-use super::compare::{Compare, Pane, PaneView, Videos};
+use super::compare::{Compare, Pane, PaneView, Videos, shown_time};
 use super::*;
 use ommata_player::pair::{Pair, Side};
 use ommata_player::sync::AutoSync;
@@ -308,6 +309,8 @@ impl App {
                         });
                     });
                 });
+        } else {
+            self.time_entry = None;
         }
         self.compare = Some(compare);
         if let Some(delta) = step {
@@ -462,9 +465,11 @@ impl App {
             if icon(ui, play, "Play/pause (Space)").clicked() {
                 pair.toggle_play();
             }
-            let position = pair.time() - start;
-            let text = format!("{} / {}", fmt_time(position), fmt_time(duration));
-            ui.label(egui::RichText::new(text).monospace().size(12.0));
+            let position = shown_time(pair);
+            let tip = self.tip("Type a time to jump to", Action::JumpToTime);
+            let time_width = time_width(ui.ctx(), duration);
+            let entry = &mut self.time_entry;
+            let typed = time_display(ui, time_width, entry, position, duration, &tip);
             let used = ui.min_rect().width() + VOLUME_WIDTH + ICON_SIZE + 3.0 * BAR_GAP;
             let (action, _) = timeline(
                 ui,
@@ -476,7 +481,7 @@ impl App {
                 &mut self.drag,
                 &palette,
             );
-            match action {
+            match typed.map(|time| BarAction::Seek(time, true)).or(action) {
                 Some(BarAction::Scrub(time)) => {
                     self.resume_after_drag.get_or_insert(!pair.paused());
                     pair.scrub(time + start);

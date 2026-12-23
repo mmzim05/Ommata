@@ -609,11 +609,15 @@ impl Player {
             self.scrubbing = false;
             lock(&self.shared.drag).active = false;
         }
-        // The length isn't known before the file is open.
-        let end = if self.info.is_some() {
-            self.duration().max(0.0)
-        } else {
-            f64::INFINITY
+        // No further than the last frame: past it nothing is decoded, and the
+        // frame from before the seek would stay. The length isn't known before
+        // the file is open.
+        let end = match &self.info {
+            Some(info) if self.has_video() && info.fps > 0.0 => {
+                (self.duration() - 1.0 / info.fps).max(0.0)
+            }
+            Some(_) => self.duration().max(0.0),
+            None => f64::INFINITY,
         };
         self.send_seek(time.clamp(0.0, end), exact);
         self.want_frame = true;

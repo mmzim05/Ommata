@@ -25,6 +25,8 @@ the new version.
   seconds: click it, or press `F6`, to compare the new file with the one that was open (#69).
 - Each side of a comparison has previous and next buttons and its own tag menu, and two arrows
   at the top move both sides (#69, #71).
+- Click the time in the video controls, or press `T`, to type a time (`1:30`, `1:02:03` or
+  seconds) and jump to it. In a comparison both videos jump (#68).
 - Settings, General: show text next to the icons of the annotation tools (#58).
 - Black bars baked in beside the picture (a 4:3 show in a 16:9 frame) are cropped away, as
   bars above and below it already were (#62).
@@ -34,6 +36,8 @@ the new version.
 - The annotation bar follows the theme, uses the icons other drawing apps have, and wraps to fit
   narrow windows. Right-clicking a tool opens its list, lists show icons, and colours come from
   one button with presets and a colour wheel (#58).
+- The annotation tools are centred in two rows, the tools and the options of the one in use. The
+  line tool is called Line and starts without an arrow head (#67).
 - While a waveform is being scanned the seek bar shows a moving light, and the waveform appears
   once it is complete, instead of filling in patches (#63).
 
@@ -42,6 +46,8 @@ the new version.
 - Renaming the open video no longer sends it back to its start.
 - The annotation tools stay in place whichever tool is picked, and the bars no longer cover the
   top crop handles of a tall photo (#49).
+- Seeking past the end of a video shows its last frame instead of staying on the old one (#68).
+- Seeking on NVIDIA no longer now and then shows the picture from two frames earlier (#70).
 - The Annotate button works while cropping: it keeps the crop and opens the tools (#58).
 - Seek bar thumbnails no longer show a frame of the video opened before (#61).
 - 10-bit video no longer has a slight green cast: its colours are converted with constants for

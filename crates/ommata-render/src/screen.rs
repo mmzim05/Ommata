@@ -226,6 +226,21 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(4));
             }
         }
+
+        /// Seek the paused player to `time` and read what the screen shows.
+        fn picture_at(&mut self, time: f64) -> Vec<u8> {
+            self.player.seek(time, true);
+            let started = std::time::Instant::now();
+            loop {
+                let mut screen = self.view.screen(&self.ctx, Some(&mut self.gpu));
+                if self.player.update(&mut screen).is_none() {
+                    break;
+                }
+                assert!(started.elapsed().as_secs() < 5, "no frame at {time}");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            self.read_screen().0
+        }
     }
 
     /// The frame shown after an exact seek is the one FFmpeg decodes for that
@@ -281,6 +296,29 @@ mod tests {
             mean < 4.0,
             "GPU colours differ from FFmpeg by {mean:.2} on average"
         );
+    }
+
+    /// Seeking to a time shows the same picture every time (#70). A seek skips
+    /// frames without drawing them, so it reuses their surfaces quickly:
+    /// OMMATA_TEST_VIDEO=clip.mp4 cargo test --release gpu_seeks -- --ignored
+    #[test]
+    #[ignore]
+    fn gpu_seeks_repeat_exactly() {
+        const ROUNDS: usize = 60;
+        const TIMES: [f64; 2] = [0.4, 2.0];
+        let mut rig = Rig::open();
+        rig.pump(0.5);
+        rig.player.set_paused(true);
+        let mut wrong = 0;
+        for time in TIMES {
+            let expected = rig.picture_at(time);
+            assert_eq!(rig.view.texture(), Some(egui::TextureId::User(0)));
+            for _ in 0..ROUNDS {
+                rig.picture_at(TIMES[0] + TIMES[1] - time);
+                wrong += usize::from(rig.picture_at(time) != expected);
+            }
+        }
+        assert_eq!(wrong, 0, "of {} seeks", TIMES.len() * ROUNDS);
     }
 
     /// An HDR frame drawn on the GPU, tone-mapped to SDR, saved as a PNG to
