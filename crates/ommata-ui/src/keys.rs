@@ -5,8 +5,9 @@
 //! single action: Esc (leave crop, trim, the tag bar or fullscreen), Enter
 //! (apply a crop) and 1 to 5 (crop shape, while cropping).
 //!
-//! No default key types a character on its own: letters, digits and
-//! punctuation take Alt (or Ctrl), so typing starts a tag instead.
+//! No default key but T (jump to a time, in a video) types a character on its
+//! own: letters, digits and punctuation take Alt (or Ctrl), so typing starts a
+//! tag instead.
 
 use egui::{Key, Modifiers};
 use std::collections::BTreeMap;
@@ -27,6 +28,8 @@ pub enum Action {
     Forward,
     FrameBack,
     FrameForward,
+    /// Type a time to jump to.
+    JumpToTime,
     Mute,
     VolumeUp,
     VolumeDown,
@@ -88,6 +91,7 @@ impl Action {
             Forward,
             FrameBack,
             FrameForward,
+            JumpToTime,
             Mute,
             VolumeUp,
             VolumeDown,
@@ -144,8 +148,8 @@ impl Action {
         use Action::*;
         match self {
             Previous | Next | First | Last | Trash | Rename | Open => "Browse",
-            PlayPause | Back | Forward | FrameBack | FrameForward | Mute | VolumeUp
-            | VolumeDown | Trim | TrimStart | TrimEnd | Subtitles => "Video",
+            PlayPause | Back | Forward | FrameBack | FrameForward | JumpToTime | Mute
+            | VolumeUp | VolumeDown | Trim | TrimStart | TrimEnd | Subtitles => "Video",
             QuickTag(_) | Rate(_) | Reject | Label(_) | TagBar | CopyTags | PasteTags
             | PasteTagsReplace | Filter => "Tags",
             Crop | RotateRight | RotateLeft | Flip => "Photo",
@@ -170,6 +174,7 @@ impl Action {
             Forward => "Forward 5 seconds",
             FrameBack => "Back one frame",
             FrameForward => "Forward one frame",
+            JumpToTime => "Jump to a time",
             Mute => "Mute",
             VolumeUp => "Volume up",
             VolumeDown => "Volume down",
@@ -225,6 +230,7 @@ impl Action {
             Forward => "forward",
             FrameBack => "frame_back",
             FrameForward => "frame_forward",
+            JumpToTime => "jump_to_time",
             Mute => "mute",
             VolumeUp => "volume_up",
             VolumeDown => "volume_down",
@@ -288,6 +294,7 @@ impl Action {
             Forward => vec![alt(Key::L), shift(Key::ArrowRight)],
             FrameBack => vec![alt(Key::Comma)],
             FrameForward => vec![alt(Key::Period)],
+            JumpToTime => vec![plain(Key::T)],
             Mute => vec![alt(Key::M)],
             VolumeUp => vec![plain(Key::ArrowUp)],
             VolumeDown => vec![plain(Key::ArrowDown)],
@@ -641,7 +648,8 @@ mod tests {
         assert_eq!(keys.action(Chord::plain(Key::Num1)), None);
     }
 
-    /// Typing goes to the tag field, so no default key is a character alone.
+    /// Typing goes to the tag field, so no default key is a character alone,
+    /// except T for a time, which only a video takes.
     #[test]
     fn default_keys_never_type_a_character() {
         // Space is left plain: a blank never starts a tag.
@@ -669,7 +677,8 @@ mod tests {
                 && key.name()[1..].chars().all(|c| c.is_ascii_digit())
         };
         let types = |key: Key| !silent(key);
-        for action in Action::all() {
+        let typing = |action: &Action| *action != Action::JumpToTime;
+        for action in Action::all().into_iter().filter(typing) {
             for chord in action.default_keys() {
                 let modified = chord.ctrl || chord.alt;
                 assert!(modified || !types(chord.key), "{chord} types a character");

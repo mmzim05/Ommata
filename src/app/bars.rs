@@ -533,6 +533,7 @@ impl App {
         });
         let mute_tip = self.tip("Mute", Action::Mute);
         let subtitles_tip = self.tip("Subtitles", Action::Subtitles);
+        let time_tip = self.tip("Type a time to jump to", Action::JumpToTime);
         // Seek-bar thumbnails come turned as the file asks; add the user's turn.
         let turns = self.current().map_or(0, |path| self.turns_of(path));
         let Some((_, player)) = &mut self.player else {
@@ -568,6 +569,7 @@ impl App {
                             &mut time_entry,
                             player.shown_time(),
                             duration,
+                            &time_tip,
                         ) {
                             action = Some(BarAction::Seek(time, true));
                         }
@@ -739,6 +741,7 @@ fn time_display(
     entry: &mut Option<TimeEntry>,
     time: f64,
     duration: f64,
+    tip: &str,
 ) -> Option<f64> {
     let font = FontId::monospace(12.0);
     let Some(typed) = entry else {
@@ -747,13 +750,10 @@ fn time_display(
             .selectable(false)
             .sense(Sense::click());
         if hand(ui.add(label))
-            .on_hover_text("Type a time to jump to")
+            .on_hover_text(tip)
             .clicked()
         {
-            *entry = Some(TimeEntry {
-                text: fmt_time(time),
-                fresh: true,
-            });
+            *entry = Some(TimeEntry::at(time));
         }
         return None;
     };

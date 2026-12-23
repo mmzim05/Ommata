@@ -21,8 +21,8 @@ the new version.
 
 ### Added
 
-- Click the time in the video controls to type a time (`1:30`, `1:02:03` or seconds) and jump to
-  it (#68).
+- Click the time in the video controls, or press `T`, to type a time (`1:30`, `1:02:03` or
+  seconds) and jump to it (#68).
 - Settings, General: show text next to the icons of the annotation tools (#58).
 - Black bars baked in beside the picture (a 4:3 show in a 16:9 frame) are cropped away, as
   bars above and below it already were (#62).

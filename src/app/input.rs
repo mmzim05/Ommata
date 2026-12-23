@@ -77,7 +77,13 @@ impl App {
                 handled = true;
                 continue;
             }
-            if let Some(action) = self.settings.keys.action(Chord::pressed(key, modifiers)) {
+            let action = self
+                .settings
+                .keys
+                .action(Chord::pressed(key, modifiers))
+                // Without a video there is no time to jump to: T starts a tag.
+                .filter(|action| *action != Action::JumpToTime || self.player.is_some());
+            if let Some(action) = action {
                 handled = true;
                 self.run(ctx, action);
             }
@@ -249,6 +255,12 @@ impl App {
             Action::PlayPause => self.toggle_play(),
             Action::FrameForward => self.frame_step(1),
             Action::FrameBack => self.frame_step(-1),
+            Action::JumpToTime => {
+                self.time_entry = self
+                    .player
+                    .as_ref()
+                    .map(|(_, player)| TimeEntry::at(player.shown_time()));
+            }
             Action::Mute => {
                 if let Some((_, player)) = &mut self.player {
                     player.muted = !player.muted;

@@ -175,6 +175,16 @@ struct TimeEntry {
     fresh: bool,
 }
 
+impl TimeEntry {
+    /// The field as it opens, holding `time`.
+    fn at(time: f64) -> Self {
+        Self {
+            text: fmt_time(time),
+            fresh: true,
+        }
+    }
+}
+
 /// Renaming the current file in the top bar.
 struct Rename {
     name: String,
