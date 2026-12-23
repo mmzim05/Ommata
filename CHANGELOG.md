@@ -36,6 +36,7 @@ the new version.
 - The annotation bar follows the theme, uses the icons other drawing apps have, and wraps to fit
   narrow windows. Right-clicking a tool opens its list, lists show icons, and colours come from
   one button with presets and a colour wheel (#58).
+- The button for the edit tools says Edit; its pencil icon looked like an annotation tool (#72).
 - The annotation tools are centred in two rows, the tools and the options of the one in use. The
   line tool is called Line and starts without an arrow head (#67).
 - While a waveform is being scanned the seek bar shows a moving light, and the waveform appears
