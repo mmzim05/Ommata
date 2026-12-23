@@ -137,7 +137,7 @@ fn shoot_with(
             events: std::mem::take(&mut events),
             ..Default::default()
         };
-        let full = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
+        let mut full = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
         let primitives = ctx.tessellate(full.shapes, full.pixels_per_point);
         // The window's own background, as eframe clears it.
         let clear = eframe::App::clear_color(app, &ctx.global_style().visuals);
@@ -148,6 +148,8 @@ fn shoot_with(
             &full.textures_delta,
             clear,
         );
+        // Applied above; egui panics on a delta dropped with updates in it.
+        full.textures_delta.clear();
         let image = image::RgbaImage::from_raw(size[0], size[1], pixels).unwrap();
         image.save(path).unwrap();
     }
