@@ -262,13 +262,13 @@ pub(super) fn wave_step(pixels_per_point: f32) -> f32 {
     (WAVE_STEP * pixels_per_point).round().max(2.0) / pixels_per_point
 }
 
-/// The rows `top..bottom` (fractions of its height) of an unturned frame,
+/// The picture `area` of an unturned frame,
 /// filling `rect`.
-pub(super) fn cropped_rows(texture: egui::TextureId, rect: Rect, top: f32, bottom: f32) -> Shape {
+pub(super) fn cropped(texture: egui::TextureId, rect: Rect, area: PictureArea) -> Shape {
     let mut mesh = Mesh::with_texture(texture);
     mesh.add_rect_with_uv(
         rect,
-        Rect::from_min_max(pos2(0.0, top), pos2(1.0, bottom)),
+        Rect::from_min_max(pos2(area.left, area.top), pos2(area.right, area.bottom)),
         Color32::WHITE,
     );
     Shape::mesh(mesh)

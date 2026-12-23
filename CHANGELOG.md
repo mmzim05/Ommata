@@ -9,6 +9,11 @@ the new version.
 
 ## [Unreleased]
 
+### Added
+
+- Black bars baked in beside the picture (a 4:3 show in a 16:9 frame) are cropped away, as
+  bars above and below it already were (#62).
+
 ### Fixed
 
 - Seek bar thumbnails no longer show a frame of the video opened before (#61).

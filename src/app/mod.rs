@@ -17,7 +17,7 @@ use ommata_core::readahead;
 use ommata_core::sidecar::{self, Meta};
 use ommata_core::trim::{self, Progress};
 use ommata_player::subtitle;
-use ommata_player::video::{self, Player};
+use ommata_player::video::{self, PictureArea, Player};
 use ommata_player::waveform::Waveform;
 use ommata_render::gpu::Gpu;
 use ommata_render::screen::{self, VideoView, turned_image};

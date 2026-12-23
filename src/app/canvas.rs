@@ -55,21 +55,31 @@ impl App {
                 let video_size = vec2(info.size[0] as f32, info.size[1] as f32);
                 // Black bars baked into the frame are cropped away, so the
                 // window shows around the picture as around any other.
-                // Unturned only: the bars are rows of the decoded frame.
-                let (top, bottom) = player
+                // Unturned only: the bars are rows and columns of the decoded
+                // frame.
+                let area = player
                     .picture_area()
                     .filter(|_| turns == 0)
-                    .unwrap_or((0.0, 1.0));
-                let mut size = vec2(video_size.x, video_size.y * (bottom - top));
+                    .unwrap_or(PictureArea::FULL);
+                let mut size = vec2(
+                    video_size.x * (area.right - area.left),
+                    video_size.y * (area.bottom - area.top),
+                );
                 if turns % 2 == 1 {
                     size = vec2(size.y, size.x);
                 }
                 let shown_rect = self.zoom_view(ui, rect, rect, &response, size, f32::INFINITY);
                 // The whole frame, bars included, reaching past the picture.
-                let full_height = shown_rect.height() / (bottom - top);
+                let full_size = vec2(
+                    shown_rect.width() / (area.right - area.left),
+                    shown_rect.height() / (area.bottom - area.top),
+                );
                 let frame_rect = Rect::from_min_size(
-                    pos2(shown_rect.left(), shown_rect.top() - top * full_height),
-                    vec2(shown_rect.width(), full_height),
+                    pos2(
+                        shown_rect.left() - area.left * full_size.x,
+                        shown_rect.top() - area.top * full_size.y,
+                    ),
+                    full_size,
                 );
                 // Decode at the size shown, zoomed in or not; the decoder
                 // never goes past the video's own resolution. It decodes
@@ -104,10 +114,10 @@ impl App {
                 }
                 self.video_target = Some(target);
                 let shape = turned_image(texture, frame_rect, turns);
-                let shape = if (top, bottom) == (0.0, 1.0) {
+                let shape = if area == PictureArea::FULL {
                     shape
                 } else {
-                    cropped_rows(texture, shown_rect, top, bottom)
+                    cropped(texture, shown_rect, area)
                 };
                 ui.painter().add(shape.clone());
                 self.drew(&path, shape, None);
@@ -157,9 +167,10 @@ impl App {
         };
         let cues = player.subtitles().due(player.shown_time());
         // The film itself: the frame without bars baked into it.
-        let film = player.picture_area().map_or(frame, |(top, bottom)| {
+        let film = player.picture_area().map_or(frame, |area| {
+            let x = |fraction: f32| frame.left() + fraction * frame.width();
             let y = |fraction: f32| frame.top() + fraction * frame.height();
-            Rect::from_x_y_ranges(frame.x_range(), y(top)..=y(bottom))
+            Rect::from_x_y_ranges(x(area.left)..=x(area.right), y(area.top)..=y(area.bottom))
         });
         // Textures live only while their cue shows.
         self.subtitle_textures
