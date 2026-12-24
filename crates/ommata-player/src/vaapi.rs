@@ -43,9 +43,41 @@ impl VaDisplay {
                 && entrypoints[..count.max(0) as usize].contains(&VA_ENTRYPOINT_VLD)
         }
     }
+
+    /// Wait until the NVIDIA driver has written the decoded picture into
+    /// `surface`, which must have been exported already: the driver has no
+    /// buffer to read before that when decoding failed.
+    ///
+    /// The driver copies each picture from NVDEC into the exported buffer with
+    /// CUDA, and up to 0.0.19 vaSyncSurface returns once that copy is queued,
+    /// not finished (elFarto/nvidia-vaapi-driver#482). The buffer can then
+    /// still hold the picture the surface was last used for (#70). Reading a
+    /// few pixels back runs after the copy on the same CUDA stream, and
+    /// returns only when it is done.
+    fn finish_nvdec_copy(self, surface: u32) {
+        const SIZE: u16 = 16;
+        let mut format = VaImageFormat {
+            fourcc: u32::from_le_bytes(*b"NV12"),
+            byte_order: VA_LSB_FIRST,
+            bits_per_pixel: 12,
+            ..Default::default()
+        };
+        let mut image = VaImage::default();
+        let (side, region) = (i32::from(SIZE), u32::from(SIZE));
+        // SAFETY: libva fills `image`, which is destroyed only if it was
+        // created. The caller keeps `surface` alive, and it is larger than the
+        // region read. A failed read leaves the frame as vaSyncSurface left it.
+        unsafe {
+            if vaCreateImage(self.0, &mut format, side, side, &mut image) == VA_STATUS_SUCCESS {
+                vaGetImage(self.0, surface, 0, 0, region, region, image.image_id);
+                vaDestroyImage(self.0, image.image_id);
+            }
+        }
+    }
 }
 
 const VA_STATUS_SUCCESS: i32 = 0;
+const VA_LSB_FIRST: u32 = 1;
 /// What the NVIDIA VA-API driver (libva-nvidia-driver) calls itself.
 const NVDEC_VENDOR: &str = "NVDEC";
 const VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2: u32 = 0x4000_0000;
@@ -86,10 +118,61 @@ pub struct DrmDescriptor {
     pub layers: [DrmLayer; 4],
 }
 
+/// libva's VAImageFormat.
+#[repr(C)]
+#[derive(Default)]
+struct VaImageFormat {
+    fourcc: u32,
+    byte_order: u32,
+    bits_per_pixel: u32,
+    depth: u32,
+    red_mask: u32,
+    green_mask: u32,
+    blue_mask: u32,
+    alpha_mask: u32,
+    va_reserved: [u32; 4],
+}
+
+/// libva's VAImage.
+#[repr(C)]
+#[derive(Default)]
+struct VaImage {
+    image_id: u32,
+    format: VaImageFormat,
+    buf: u32,
+    width: u16,
+    height: u16,
+    data_size: u32,
+    num_planes: u32,
+    pitches: [u32; 3],
+    offsets: [u32; 3],
+    num_palette_entries: i32,
+    entry_bytes: i32,
+    component_order: [i8; 4],
+    va_reserved: [u32; 4],
+}
+
 #[link(name = "va")]
 unsafe extern "C" {
     fn vaQueryVendorString(display: *mut c_void) -> *const c_char;
     fn vaSyncSurface(display: *mut c_void, surface: u32) -> i32;
+    fn vaCreateImage(
+        display: *mut c_void,
+        format: *mut VaImageFormat,
+        width: i32,
+        height: i32,
+        image: *mut VaImage,
+    ) -> i32;
+    fn vaGetImage(
+        display: *mut c_void,
+        surface: u32,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        image: u32,
+    ) -> i32;
+    fn vaDestroyImage(display: *mut c_void, image: u32) -> i32;
     fn vaMaxNumEntrypoints(display: *mut c_void) -> i32;
     fn vaQueryConfigEntrypoints(
         display: *mut c_void,
@@ -278,8 +361,8 @@ impl VaFrame {
         self.grain.as_deref()
     }
 
-    /// Export the surface as DMA-BUF planes. The caller owns the file
-    /// descriptors in the result.
+    /// Export the surface as DMA-BUF planes holding the finished picture. The
+    /// caller owns the file descriptors in the result.
     pub fn export(&self) -> Result<DrmDescriptor, String> {
         let mut descriptor = DrmDescriptor::default();
         // SAFETY: the surface is alive while `self` is; libva fills the
@@ -293,11 +376,13 @@ impl VaFrame {
                 (&mut descriptor as *mut DrmDescriptor).cast(),
             )
         };
-        if status == VA_STATUS_SUCCESS {
-            Ok(descriptor)
-        } else {
-            Err(format!("vaExportSurfaceHandle failed ({status})"))
+        if status != VA_STATUS_SUCCESS {
+            return Err(format!("vaExportSurfaceHandle failed ({status})"));
         }
+        if self.display.is_nvdec_driver() {
+            self.display.finish_nvdec_copy(surface_id(&self.frame));
+        }
+        Ok(descriptor)
     }
 
     /// Bytes of the surface, for queue budgets.
