@@ -54,6 +54,9 @@ the new version.
 
 ### Fixed
 
+- Videos in lossless and editing codecs open instead of saying "decoder not found": FFV1,
+  HuffYUV, FFVHuff, Ut Video, MagicYUV, DNxHD/DNxHR, CineForm, raw video, v210, JPEG 2000 and
+  PNG (#75). The FFmpeg build now needs zlib.
 - Renaming the open video no longer sends it back to its start.
 - The annotation tools stay in place whichever tool is picked, and the bars no longer cover the
   top crop handles of a tall photo (#49).

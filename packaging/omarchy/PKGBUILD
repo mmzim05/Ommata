@@ -23,6 +23,7 @@ depends=(
   'x264'
   'x265'
   'xdg-utils'          # xdg-open, for links
+  'zlib'               # decodes PNG video
 )
 optdepends=(
   'xdg-desktop-portal: the Open file dialog'

@@ -300,7 +300,7 @@ files play but can't be trimmed.
 On Arch:
 
 ```sh
-sudo pacman -S --needed git rust meson ninja nasm libva x264 x265 svt-av1
+sudo pacman -S --needed git rust meson ninja nasm libva zlib x264 x265 svt-av1
 git clone https://github.com/mmzim05/Ommata
 cd Ommata
 ./scripts/build-ffmpeg.sh   # a minimal FFmpeg, linked into the binary
