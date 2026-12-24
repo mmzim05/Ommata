@@ -207,6 +207,18 @@ mod tests {
         gpu: crate::gpu::Gpu,
         view: VideoView,
         player: Player,
+        /// Last, so that it is dropped after the player.
+        _closed: DecodersClosed,
+    }
+
+    /// Waits for the decoders when it is dropped, as the app does on exit:
+    /// the test process ends right after the test.
+    struct DecodersClosed;
+
+    impl Drop for DecodersClosed {
+        fn drop(&mut self) {
+            ommata_player::video::finish_closing(std::time::Duration::from_secs(5));
+        }
     }
 
     impl Rig {
@@ -220,12 +232,21 @@ mod tests {
             let player = Player::open(path, &waker(&ctx), true);
             // A large window on this HiDPI screen, in physical pixels.
             player.set_target(2800, 1600);
-            Self {
+            let mut rig = Self {
                 ctx,
                 gpu,
                 view: VideoView::default(),
                 player,
+                _closed: DecodersClosed,
+            };
+            // On a busy machine opening takes seconds, and a seek before that
+            // does not count.
+            let started = std::time::Instant::now();
+            while rig.player.info.is_none() {
+                assert!(started.elapsed().as_secs() < 20, "the file didn't open");
+                rig.pump(0.01);
             }
+            rig
         }
 
         fn pump(&mut self, secs: f64) {

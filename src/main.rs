@@ -51,11 +51,15 @@ fn main() -> eframe::Result {
         ..eframe::egui_wgpu::WgpuSetupCreateNew::without_display_handle()
     }
     .into();
-    eframe::run_native(
+    let result = eframe::run_native(
         "ommata",
         options,
         Box::new(move |creation| Ok(Box::new(app::App::new(creation, loader, start)))),
-    )
+    );
+    // The window is gone, so this wait is not seen. A decoder stuck on a dead
+    // network share must not keep the process alive.
+    ommata_player::video::finish_closing(std::time::Duration::from_secs(2));
+    result
 }
 
 /// `ommata --thumbnail INPUT OUTPUT SIZE`, called by file managers through
