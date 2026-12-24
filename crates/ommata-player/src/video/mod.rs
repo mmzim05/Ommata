@@ -37,6 +37,19 @@ use self::length::*;
 pub use self::letterbox::PictureArea;
 use self::letterbox::*;
 
+/// Decode threads of dropped players that may still be closing their decoder.
+static CLOSING: Mutex<Vec<std::thread::JoinHandle<()>>> = Mutex::new(Vec::new());
+
+/// Wait up to `limit` for the decoders of dropped players to close. Call this
+/// before the process exits: exiting runs the GPU driver's own cleanup, which
+/// crashes when a decode thread is still closing its decoder (#70).
+pub fn finish_closing(limit: Duration) {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline && lock(&CLOSING).iter().any(|thread| !thread.is_finished()) {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 const MAX_FRAMES: usize = 4;
 /// Memory the video queue may grow to while audio is starving. Cameras
 /// interleave audio in large chunks, so reaching the next audio can mean
@@ -220,6 +233,15 @@ impl Shared {
         self.wake.notify_all();
     }
 
+    /// Drop the frames nobody will show. The last GPU frame closes the driver,
+    /// so it must not wait for the letterbox thread, which can outlive the
+    /// decoder and is not waited for on exit (`finish_closing`).
+    fn drop_frames(&self) {
+        let frames = std::mem::take(&mut lock(&self.state).frames);
+        drop(frames);
+        lock(&self.cache).clear();
+    }
+
     /// Whether the decoder has read to the end of the file.
     fn at_eof(&self) -> bool {
         lock(&self.state).eof
@@ -318,6 +340,9 @@ impl Player {
                         state.info = Some(Err(error.to_string()));
                     }
                     state.eof = true;
+                }
+                if lock(&thread_shared.state).quit {
+                    thread_shared.drop_frames();
                 }
                 thread_waker.wake();
             });
@@ -923,11 +948,15 @@ impl Player {
 
 impl Drop for Player {
     fn drop(&mut self) {
-        lock(&self.shared.cache).clear();
         self.shared.quit();
+        self.shared.drop_frames();
         self.stream = None;
-        // Detach rather than join: closing a file must never stall the UI.
-        drop(self.thread.take());
+        // Not joined here: closing a file must never stall the UI.
+        if let Some(thread) = self.thread.take() {
+            let mut closing = lock(&CLOSING);
+            closing.retain(|thread| !thread.is_finished());
+            closing.push(thread);
+        }
     }
 }
 
