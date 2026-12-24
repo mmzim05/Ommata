@@ -605,6 +605,18 @@ impl Player {
     /// `exact` decodes forward from the previous keyframe to `time`; inexact
     /// seeks land on the keyframe.
     pub fn seek(&mut self, time: f64, exact: bool) {
+        self.go_to(time, exact);
+        self.shared.sought.store(true, Relaxed);
+    }
+
+    /// Decode the frame for `time`, the moment on screen already, again: a
+    /// paused one after `set_target` changed. The black bars stay as they were
+    /// measured, since from this frame alone a dark shot looks letterboxed.
+    pub fn refresh(&mut self, time: f64) {
+        self.go_to(time, true);
+    }
+
+    fn go_to(&mut self, time: f64, exact: bool) {
         if self.scrubbing {
             self.scrubbing = false;
             lock(&self.shared.drag).active = false;
@@ -630,7 +642,6 @@ impl Player {
         // A network share is spared the extra read; its lines fill in from
         // the next keyframe on.
         self.shared.playhead.store(time.to_bits(), Relaxed);
-        self.shared.sought.store(true, Relaxed);
         if !self.remote {
             self.shared.subtitles.look_back(&self.path, time);
         }
@@ -1181,6 +1192,26 @@ mod tests {
             "advanced only {:.2}",
             player.position - start
         );
+    }
+
+    /// Decoding a paused frame again after a zoom doesn't take a dark shot for
+    /// a letterbox (#76). The clip: 2 s of a bright frame, then black around a
+    /// bright middle.
+    /// OMMATA_TEST_VIDEO=dark.mp4 cargo test refresh_keeps -- --ignored
+    #[test]
+    #[ignore]
+    fn refresh_keeps_the_measured_bars() {
+        let mut player = open_test_player();
+        player.muted = true;
+        pump(&mut player, 3.0);
+        player.set_paused(true);
+        assert_eq!(player.picture_area(), None, "bright frame measured");
+        player.refresh(player.position);
+        pump(&mut player, 1.0);
+        assert_eq!(player.picture_area(), None, "after a refresh");
+        player.seek(player.position, true);
+        pump(&mut player, 1.0);
+        assert!(player.picture_area().is_some(), "after a seek");
     }
 
     /// A fast drag shows intermediate frames and lands on the last target.
