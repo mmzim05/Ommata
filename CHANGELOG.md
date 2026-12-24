@@ -28,6 +28,9 @@ the new version.
 
 ### Fixed
 
+- Videos in lossless and editing codecs open instead of saying "decoder not found": FFV1,
+  HuffYUV, FFVHuff, Ut Video, MagicYUV, DNxHD/DNxHR, CineForm, raw video, v210, JPEG 2000 and
+  PNG (#75). The FFmpeg build now needs zlib.
 - Renaming the open video no longer sends it back to its start.
 - VC-1 videos no longer play all green on NVIDIA: the NVIDIA VA-API driver returns blank
   surfaces for VC-1, so those streams decode on the GPU through NVDEC instead (#56). The

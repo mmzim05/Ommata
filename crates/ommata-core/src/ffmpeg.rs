@@ -267,3 +267,20 @@ pub fn to_bitmap(frame: &ff::frame::Video) -> Bitmap {
     }
     Bitmap::new([width, height], pixels)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FFmpeg's configure drops a decoder whose dependency is missing with no
+    /// more than a warning, as it does png without zlib.
+    #[test]
+    fn lossless_and_intermediate_decoders_are_built_in() {
+        for name in [
+            "ffv1", "ffvhuff", "huffyuv", "utvideo", "magicyuv", "dnxhd", "cfhd", "rawvideo",
+            "v210", "jpeg2000", "png",
+        ] {
+            assert!(ff::decoder::find_by_name(name).is_some(), "{name}");
+        }
+    }
+}
