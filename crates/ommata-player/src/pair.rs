@@ -208,6 +208,15 @@ impl Pair {
 
     /// Go to `time`: both videos show their exact frame for it.
     pub fn seek(&mut self, time: f64) {
+        self.go_to(time, |player, local| player.seek(local, true));
+    }
+
+    /// Decode the frames on screen again, paused, after a `set_target` changed.
+    pub fn refresh(&mut self) {
+        self.go_to(self.time(), Player::refresh);
+    }
+
+    fn go_to(&mut self, time: f64, go: impl Fn(&mut Player, f64)) {
         let time = self.clamped(time);
         self.hold(time);
         self.dragging = false;
@@ -216,7 +225,7 @@ impl Pair {
             // Past its end a video holds its last frame.
             let last = layout.durations[side.index()] - self.frame_secs(side);
             let local = layout.local(side, time).min(last);
-            self.players[side.index()].seek(local, true);
+            go(&mut self.players[side.index()], local);
         }
     }
 

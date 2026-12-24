@@ -90,7 +90,7 @@ fn refresh_resized(ctx: &egui::Context, videos: &mut Videos) {
     }
     videos.resized_at = None;
     if videos.pair.paused() {
-        videos.pair.seek(videos.pair.time());
+        videos.pair.refresh();
     }
 }
 

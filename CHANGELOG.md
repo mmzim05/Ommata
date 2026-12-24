@@ -54,6 +54,8 @@ the new version.
 
 ### Fixed
 
+- Zooming a paused video in a dark shot no longer crops it to its bright part, alone or in a
+  comparison (#76).
 - Videos in lossless and editing codecs open instead of saying "decoder not found": FFV1,
   HuffYUV, FFVHuff, Ut Video, MagicYUV, DNxHD/DNxHR, CineForm, raw video, v210, JPEG 2000 and
   PNG (#75). The FFmpeg build now needs zlib.

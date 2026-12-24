@@ -65,8 +65,7 @@ impl App {
                             self.resized_at = None;
                         } else if at.elapsed() >= RESIZE_SETTLE {
                             self.resized_at = None;
-                            let position = player.position;
-                            player.seek(position, true);
+                            player.refresh(player.position);
                         } else {
                             ui.ctx().request_repaint_after(RESIZE_SETTLE - at.elapsed());
                         }
