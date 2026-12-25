@@ -2,10 +2,10 @@
 set -euo pipefail
 # Build a minimal static FFmpeg plus dav1d (AV1 decoding) into target/ffmpeg.
 # ommata links both statically, so the final binary needs no FFmpeg at
-# runtime. It does link the system's libva (GPU decoding) and x264, x265 and
-# SVT-AV1 (re-encoding the frames before a frame-exact trim cut)
-# dynamically: pacman -S libva x264 x265 svt-av1. x264 and x265 make this
-# FFmpeg build GPL.
+# runtime. It does link the system's libva (GPU decoding), zlib (PNG video) and
+# x264, x265 and SVT-AV1 (re-encoding the frames before a frame-exact trim
+# cut) dynamically: pacman -S libva zlib x264 x265 svt-av1. x264 and x265
+# make this FFmpeg build GPL.
 #
 # NVIDIA's NVDEC decodes the streams that the NVIDIA VA-API driver gets
 # wrong (VC-1). FFmpeg loads the driver's libcuda and libnvcuvid at runtime,
@@ -37,10 +37,12 @@ readonly MUXERS=(mov mp4 matroska webm avi mpegts ogg flv asf ivf
   mp3 mp2 ipod adts flac wav opus spx aiff wv tta amr au caf w64 voc rm ac3
   eac3 dts truehd mlp gsm oma)
 # AV1 has two decoders: FFmpeg's own (av1) decodes only on the GPU, and
-# libdav1d on the CPU when the GPU can't.
+# libdav1d on the CPU when the GPU can't. The third line of video decoders
+# is the lossless and intermediate ones; png is dropped without zlib.
 readonly DECODERS=(
   h264 hevc vp8 vp9 av1 libdav1d mpeg4 mpeg1video mpeg2video mjpeg prores theora
   vc1 wmv3 h263 msmpeg4v3 dvvideo
+  ffv1 ffvhuff huffyuv utvideo magicyuv dnxhd cfhd rawvideo v210 jpeg2000 png
   aac aac_latm mp3 mp3float mp2 opus vorbis flac ac3 eac3 alac dca truehd wmav2
   pcm_s16le pcm_s16be pcm_s24le pcm_s32le pcm_f32le pcm_u8
   mp1 mp1float mp2float wmav1 wmapro wmalossless wmavoice ape wavpack tta tak
@@ -51,7 +53,8 @@ readonly DECODERS=(
   adpcm_ima_qt eightsvx_fib eightsvx_exp ralf
   pgssub dvdsub dvbsub subrip srt ass ssa mov_text webvtt text
 )
-readonly PARSERS=(h264 hevc vp8 vp9 av1 mpeg4video mpegvideo mjpeg vc1 aac
+readonly PARSERS=(h264 hevc vp8 vp9 av1 mpeg4video mpegvideo mjpeg vc1 ffv1
+  dnxhd jpeg2000 png aac
   aac_latm mpegaudio opus vorbis flac ac3 dca mlp amr gsm tak sipr cook)
 # GPU decoding through VA-API. libva is linked dynamically: it loads the GPU
 # vendor's driver at runtime, and ommata falls back to the CPU without one.
@@ -143,7 +146,7 @@ build_ffmpeg() {
     --enable-static --disable-shared --enable-pic --enable-pthreads \
     --disable-everything --disable-autodetect --disable-programs \
     --disable-doc --disable-network --disable-avdevice --disable-avfilter \
-    --pkg-config-flags=--static --enable-libdav1d \
+    --pkg-config-flags=--static --enable-libdav1d --enable-zlib \
     --enable-gpl --enable-libx264 --enable-libx265 --enable-libsvtav1 \
     --enable-encoder=libx264,libx265,libsvtav1 \
     --enable-protocol=file \

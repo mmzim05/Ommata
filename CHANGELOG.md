@@ -9,8 +9,34 @@ the new version.
 
 ## [Unreleased]
 
+### Added
+
+- Compare two photos or two videos side by side: press `F6`, use the button in the top bar,
+  drop two files on the window (X11 only), or run `ommata --compare LEFT RIGHT`. Both
+  pictures zoom and move together, or each on its own. Two videos play on one clock, both from their own
+  start; shift the right one by frames or seconds, or let **Auto sync** line them up by
+  their sound, or by their picture when the sound doesn't match (#60). When it can't, it says
+  why: no sound, nothing in common, or a match too weak to trust (#66).
+- In a comparison, the arrow keys move the side under the pointer to its next file, and
+  `Ctrl` with them moves both sides; a setting swaps the two (#60).
+- Opening a file from the file manager or a terminal while Ommata runs shows it in the
+  window that is already open, instead of a second one (#60).
+- Opening another photo or video while Ommata runs makes the compare button flash for three
+  seconds: click it, or press `F6`, to compare the new file with the one that was open (#69).
+- Each side of a comparison has previous and next buttons and its own tag menu, and two arrows
+  at the top move both sides (#69, #71).
+
 ### Fixed
 
+- HD video without a colour tag that decodes on the CPU (FFV1, for example) shows the right
+  colours: it was converted as SD video, so it looked different from the same film decoded on
+  the GPU. Colours from the CPU are also more exact, in seek thumbnails too (#78).
+- Zooming a paused video in a dark shot no longer crops it to its bright part, alone or in a
+  comparison (#76).
+- Videos in lossless and editing codecs open instead of saying "decoder not found": FFV1,
+  HuffYUV, FFVHuff, Ut Video, MagicYUV, DNxHD/DNxHR, CineForm, raw video, v210, JPEG 2000 and
+  PNG (#75). The FFmpeg build now needs zlib.
+- Renaming the open video no longer sends it back to its start.
 - VC-1 videos no longer play all green on NVIDIA: the NVIDIA VA-API driver returns blank
   surfaces for VC-1, so those streams decode on the GPU through NVDEC instead (#56). The
   FFmpeg build now needs the nv-codec-headers, which `scripts/build-ffmpeg.sh` fetches.

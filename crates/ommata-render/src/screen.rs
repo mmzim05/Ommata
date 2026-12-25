@@ -2,7 +2,7 @@
 //! decoders produce into egui textures, and draws the player's frames
 //! through its `Screen` trait.
 
-use crate::gpu::Gpu;
+use crate::gpu::{Gpu, ScreenTexture};
 use egui::{self, Color32, ColorImage, TextureHandle, TextureId, TextureOptions, Vec2};
 use ommata_core::bitmap::Bitmap;
 use ommata_core::waker::Waker;
@@ -31,8 +31,6 @@ pub fn color_image(bitmap: Bitmap) -> ColorImage {
     ColorImage::new(bitmap.size, pixels)
 }
 
-/// What the UI keeps for the video on screen: the texture of its CPU frames
-/// and of its hover thumbnails.
 /// `texture` drawn to fill `rect`, turned `turns` quarter turns clockwise.
 pub fn turned_image(texture: TextureId, rect: egui::Rect, turns: u8) -> egui::Shape {
     let edit = ommata_core::picture::Edit {
@@ -57,10 +55,13 @@ pub fn turned_image(texture: TextureId, rect: egui::Rect, turns: u8) -> egui::Sh
     egui::Shape::mesh(mesh)
 }
 
+/// What the UI keeps for one video on screen: the textures of its frames and
+/// of its hover thumbnails.
 #[derive(Default)]
 pub struct VideoView {
     cpu_texture: Option<TextureHandle>,
-    /// What the screen shows: `cpu_texture` or the GPU screen texture.
+    gpu_texture: Option<ScreenTexture>,
+    /// What the screen shows: `cpu_texture` or `gpu_texture`.
     shown: Option<TextureId>,
     previews: HashMap<i64, TextureHandle>,
 }
@@ -132,8 +133,8 @@ impl Screen for ViewScreen<'_> {
 
     fn show_surface(&mut self, frame: VaFrame) -> Result<(), String> {
         let gpu = self.gpu.as_deref_mut().ok_or(NO_GPU)?;
-        gpu.show_frame(frame)?;
-        self.view.shown = gpu.screen_id();
+        gpu.show_frame(frame, &mut self.view.gpu_texture)?;
+        self.view.shown = self.view.gpu_texture.as_ref().map(ScreenTexture::id);
         Ok(())
     }
 
@@ -142,8 +143,8 @@ impl Screen for ViewScreen<'_> {
             self.gpu.as_deref_mut(),
             texture.downcast_ref::<wgpu::Texture>(),
         ) {
-            gpu.show_texture(texture);
-            self.view.shown = gpu.screen_id();
+            gpu.show_texture(texture, &mut self.view.gpu_texture);
+            self.view.shown = self.view.gpu_texture.as_ref().map(ScreenTexture::id);
         }
     }
 
@@ -200,8 +201,7 @@ mod tests {
             ffmpeg_next::init().unwrap();
             let ctx = egui::Context::default();
             let (device, queue) = crate::gpu::headless();
-            let mut gpu = crate::gpu::Gpu::new(device, queue, None).expect("GPU video path");
-            gpu.register();
+            let gpu = crate::gpu::Gpu::new(device, queue, None).expect("GPU video path");
             let player = Player::open(path, &waker(&ctx), true);
             // A large window on this HiDPI screen, in physical pixels.
             player.set_target(2800, 1600);
@@ -211,6 +211,11 @@ mod tests {
                 view: VideoView::default(),
                 player,
             }
+        }
+
+        fn read_screen(&self) -> (Vec<u8>, [u32; 2]) {
+            let screen = self.view.gpu_texture.as_ref().expect("a frame on the GPU");
+            self.gpu.read_screen(screen)
         }
 
         fn pump(&mut self, secs: f64) {
@@ -239,7 +244,7 @@ mod tests {
             Some(egui::TextureId::User(0)),
             "frame wasn't drawn on the GPU"
         );
-        let (pixels, [width, height]) = rig.gpu.read_screen();
+        let (pixels, [width, height]) = rig.read_screen();
         let path = std::env::var("OMMATA_TEST_VIDEO").unwrap();
         let reference = std::process::Command::new("ffmpeg")
             .args([
@@ -291,10 +296,98 @@ mod tests {
         rig.player.set_paused(true);
         rig.player.seek(at, true);
         rig.pump(3.0);
-        let (pixels, [width, height]) = rig.gpu.read_screen();
+        let (pixels, [width, height]) = rig.read_screen();
         // The video shader draws the frame's top row first, so the rows the GPU
         // reads back are already top-down.
         let image = image::RgbaImage::from_raw(width, height, pixels).unwrap();
         image.save(dir.join("hdr.png")).unwrap();
+    }
+
+    /// Two videos play on one clock on the GPU: while playing, after a seek
+    /// and in a drag, each shows the frame for its own time. The second clip
+    /// starts OMMATA_TEST_OFFSET seconds after the first:
+    /// OMMATA_TEST_VIDEO=a.mp4 OMMATA_TEST_VIDEO_2=b.mp4 OMMATA_TEST_OFFSET=4.2
+    /// cargo test pair_keeps -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn pair_keeps_two_videos_on_one_clock() {
+        use ommata_player::pair::{Pair, Side};
+        let var = |name: &str| std::env::var(name).unwrap();
+        let offset: f64 = var("OMMATA_TEST_OFFSET").parse().unwrap();
+        ffmpeg_next::init().unwrap();
+        let ctx = egui::Context::default();
+        let (device, queue) = crate::gpu::headless();
+        let mut gpu = crate::gpu::Gpu::new(device, queue, None).expect("GPU video path");
+        let mut views = [VideoView::default(), VideoView::default()];
+        let mut pair = Pair::new(["OMMATA_TEST_VIDEO", "OMMATA_TEST_VIDEO_2"].map(|name| {
+            let player = Player::open(var(name).into(), &waker(&ctx), true);
+            player.set_target(1280, 720);
+            player
+        }));
+        pair.muted = true;
+        // Runs for `secs` and returns the worst distance between a shown frame
+        // and the clock, in frames of its video, over the last half.
+        let mut pump = |pair: &mut Pair, secs: f64| {
+            let started = std::time::Instant::now();
+            let mut worst: f64 = 0.0;
+            while started.elapsed().as_secs_f64() < secs {
+                pair.update(|side, player| {
+                    let view = &mut views[side.index()];
+                    player.update(&mut view.screen(&ctx, Some(&mut gpu)))
+                });
+                if started.elapsed().as_secs_f64() > secs / 2.0 {
+                    for (side, start) in [(Side::Left, 0.0), (Side::Right, pair.offset())] {
+                        let behind = pair.time() - start - pair.player(side).frame_pts;
+                        worst = worst.max(behind.abs() / pair.frame_secs(side));
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            worst
+        };
+        let check = |what: &str, pair: &Pair, worst: f64| {
+            eprintln!("{what}: at {:.3}, off by {worst:.2} frames", pair.time());
+            assert!(worst < 2.0, "{what}: {worst:.2} frames off");
+        };
+
+        let worst = pump(&mut pair, 2.0);
+        check("from their own starts", &pair, worst);
+        assert!(pair.time() > 1.0, "playing: {:.3}", pair.time());
+
+        pair.set_offset(offset);
+        pair.seek(10.0);
+        let worst = pump(&mut pair, 2.0);
+        check("with an offset", &pair, worst);
+        assert!(pair.time() > 11.0, "playing: {:.3}", pair.time());
+
+        pair.set_paused(true);
+        pair.seek(15.0);
+        let worst = pump(&mut pair, 1.0);
+        check("paused", &pair, worst);
+        assert_eq!(pair.time(), 15.0);
+
+        pair.scrub(8.0);
+        let worst = pump(&mut pair, 1.5);
+        check("dragged", &pair, worst);
+
+        pair.set_paused(false);
+        let worst = pump(&mut pair, 2.0);
+        check("playing on after a drag", &pair, worst);
+        assert!(pair.time() > 9.0, "playing: {:.3}", pair.time());
+
+        let (_, end) = pair.span();
+        pair.seek(end - 0.5);
+        pump(&mut pair, 2.0);
+        assert!(
+            pair.at_end() && pair.paused(),
+            "stops at {:.3}",
+            pair.time()
+        );
+        for view in &views {
+            assert!(
+                view.gpu_texture.is_some(),
+                "a frame wasn't drawn on the GPU"
+            );
+        }
     }
 }

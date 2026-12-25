@@ -15,6 +15,8 @@ ommata-core.workspace = true
 ffmpeg-next.workspace = true
 emath.workspace = true
 cpal = "0.18"
+# The FFT cross-correlation that lines two videos up (sync.rs).
+cross_correlate = "0.3"
 
 [features]
 # Link FFmpeg statically, as the app does (see the root Cargo.toml).

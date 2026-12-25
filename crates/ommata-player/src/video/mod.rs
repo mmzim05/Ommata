@@ -6,7 +6,7 @@ use crate::grain::Grain;
 use crate::hwaccel;
 use crate::nvdec::{self, NvdecDevice};
 use crate::subtitle::{StreamDecoder, Subtitles};
-use crate::vaapi::{self, VaDevice, VaFrame};
+use crate::vaapi::{self, VaDevice, VaDisplay, VaFrame};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ffmpeg_next as ff;
 use ommata_core::bitmap::Bitmap;
@@ -30,6 +30,7 @@ mod length;
 mod letterbox;
 use self::audio::*;
 use self::cache::*;
+pub(crate) use self::decode::Hardware;
 pub use self::decode::poster;
 use self::decode::*;
 use self::length::*;
@@ -257,6 +258,8 @@ pub struct Player {
     /// Wall clock: media time `base` at instant `since` (None while paused).
     base: f64,
     since: Option<Instant>,
+    /// The time a `pair::Pair` told the player; its own clock is out of use then.
+    driven: Option<f64>,
     /// Show the next frame even while paused (after a seek or frame step).
     want_frame: bool,
     /// Active drag in progress (paused): show the cached frame for `scrub_time`.
@@ -346,6 +349,7 @@ impl Player {
             paused: false,
             base: 0.0,
             since: None,
+            driven: None,
             want_frame: true,
             scrubbing: false,
             scrub_time: 0.0,
@@ -426,10 +430,58 @@ impl Player {
     }
 
     fn clock(&self) -> f64 {
-        self.base
-            + self
-                .since
-                .map_or(0.0, |since| since.elapsed().as_secs_f64())
+        self.driven.unwrap_or_else(|| {
+            self.base
+                + self
+                    .since
+                    .map_or(0.0, |since| since.elapsed().as_secs_f64())
+        })
+    }
+
+    /// Follow someone else's clock from now on: it is `time`, which may lie
+    /// before the video's start or past its end. The audio plays only while
+    /// `sounding`; it never moves the clock.
+    pub(crate) fn drive(&mut self, time: f64, paused: bool, sounding: bool) {
+        if self.paused && !paused {
+            // Watching doesn't need the drag cache; don't hold its memory.
+            lock(&self.shared.cache).clear();
+        }
+        self.paused = paused;
+        self.driven = Some(time);
+        let silent = !sounding || self.buffering;
+        self.shared.audio.paused.store(silent, Relaxed);
+    }
+
+    /// Whether a driven player can keep up with its clock. One that ran dry
+    /// (`resuming`) must first have its queue filled again, so playback
+    /// doesn't stop and go with every frame.
+    pub(crate) fn is_ready(&self, resuming: bool) -> bool {
+        if self.want_frame || self.buffering {
+            return false;
+        }
+        let state = lock(&self.shared.state);
+        let queued = state
+            .frames
+            .iter()
+            .filter(|frame| frame.serial == self.serial)
+            .count();
+        if state.eof {
+            return true;
+        }
+        if resuming {
+            // The decoder also stops ahead of a full queue when it has read
+            // plenty of audio.
+            return queued >= MAX_FRAMES
+                || (queued > 0 && self.shared.audio.queued_secs() > MAX_AUDIO_SECS);
+        }
+        let fps = self.info.as_ref().map_or(30.0, |info| info.fps);
+        queued > 0 || self.clock() < self.frame_pts + 1.5 / fps
+    }
+
+    /// Where the audio output is in the file, while it has audio to play.
+    pub(crate) fn audio_time(&self) -> Option<f64> {
+        let audio = &self.shared.audio;
+        (self.stream.is_some() && audio.queued.load(Relaxed) > 0).then(|| audio.pos())
     }
 
     fn set_clock(&mut self, time: f64) {
@@ -553,11 +605,29 @@ impl Player {
     /// `exact` decodes forward from the previous keyframe to `time`; inexact
     /// seeks land on the keyframe.
     pub fn seek(&mut self, time: f64, exact: bool) {
+        self.go_to(time, exact);
+        self.shared.sought.store(true, Relaxed);
+    }
+
+    /// Decode the frame for `time`, the moment on screen already, again: a
+    /// paused one after `set_target` changed. The black bars stay as they were
+    /// measured, since from this frame alone a dark shot looks letterboxed.
+    pub fn refresh(&mut self, time: f64) {
+        self.go_to(time, true);
+    }
+
+    fn go_to(&mut self, time: f64, exact: bool) {
         if self.scrubbing {
             self.scrubbing = false;
             lock(&self.shared.drag).active = false;
         }
-        self.send_seek(time.clamp(0.0, self.duration().max(0.0)), exact);
+        // The length isn't known before the file is open.
+        let end = if self.info.is_some() {
+            self.duration().max(0.0)
+        } else {
+            f64::INFINITY
+        };
+        self.send_seek(time.clamp(0.0, end), exact);
         self.want_frame = true;
     }
 
@@ -572,7 +642,6 @@ impl Player {
         // A network share is spared the extra read; its lines fill in from
         // the next keyframe on.
         self.shared.playhead.store(time.to_bits(), Relaxed);
-        self.shared.sought.store(true, Relaxed);
         if !self.remote {
             self.shared.subtitles.look_back(&self.path, time);
         }
@@ -1071,7 +1140,16 @@ mod tests {
                 &format!("{:.6}", player.frame_pts - 0.001),
             ])
             .args(["-i", &path, "-frames:v", "1", "-vf"])
-            .arg(format!("scale={width}:{height}:flags=bilinear"))
+            // An untagged clip is BT.709 to the player when it is HD (#78),
+            // but not to swscale. A tagged HD clip must be BT.709 here.
+            .arg(format!(
+                "scale={width}:{height}:flags=bilinear:in_color_matrix={}",
+                if player.info.as_ref().unwrap().size[1] >= 720 {
+                    "bt709"
+                } else {
+                    "auto"
+                }
+            ))
             .args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"])
             .output()
             .unwrap()
@@ -1123,6 +1201,26 @@ mod tests {
             "advanced only {:.2}",
             player.position - start
         );
+    }
+
+    /// Decoding a paused frame again after a zoom doesn't take a dark shot for
+    /// a letterbox (#76). The clip: 2 s of a bright frame, then black around a
+    /// bright middle.
+    /// OMMATA_TEST_VIDEO=dark.mp4 cargo test refresh_keeps -- --ignored
+    #[test]
+    #[ignore]
+    fn refresh_keeps_the_measured_bars() {
+        let mut player = open_test_player();
+        player.muted = true;
+        pump(&mut player, 3.0);
+        player.set_paused(true);
+        assert_eq!(player.picture_area(), None, "bright frame measured");
+        player.refresh(player.position);
+        pump(&mut player, 1.0);
+        assert_eq!(player.picture_area(), None, "after a refresh");
+        player.seek(player.position, true);
+        pump(&mut player, 1.0);
+        assert!(player.picture_area().is_some(), "after a seek");
     }
 
     /// A fast drag shows intermediate frames and lands on the last target.

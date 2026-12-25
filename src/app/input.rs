@@ -5,7 +5,11 @@ use super::*;
 impl App {
     pub(super) fn keys(&mut self, ctx: &egui::Context) {
         // The tag bar's keys close it even while its field has the cursor.
-        if self.tag_bar && self.page.is_none() {
+        let typing_beside = self
+            .compare
+            .as_ref()
+            .is_some_and(|compare| compare.typing.is_some());
+        if (self.tag_bar || typing_beside) && self.page.is_none() {
             let toggle = self.settings.keys.keys(Action::TagBar);
             let closed = ctx.input_mut(|input| {
                 toggle
@@ -14,6 +18,11 @@ impl App {
             });
             if closed {
                 self.tag_bar = false;
+                if let Some(compare) = &mut self.compare
+                    && let Some(side) = compare.typing.take()
+                {
+                    compare.toggle_tags(side);
+                }
                 return;
             }
         }
@@ -35,7 +44,7 @@ impl App {
         if text_field_focused(ctx) {
             // Only the tag bar's field lets keys through, and only with Ctrl
             // or Alt held: quick tags and the rest work while typing a tag.
-            if self.tag_bar && self.rename.is_none() {
+            if (self.tag_bar || typing_beside) && self.rename.is_none() {
                 self.modified_keys(ctx);
             }
             return;
@@ -90,7 +99,15 @@ impl App {
                     })
                     .collect()
             });
-            if !typed.trim().is_empty() {
+            if typed.trim().is_empty() {
+                return;
+            }
+            if let Some(compare) = &mut self.compare {
+                let menu = &mut compare.tags[compare.tagged_side(ctx, false).index()];
+                menu.open = true;
+                menu.focus = true;
+                menu.input.push_str(&typed);
+            } else {
                 self.tag_bar = true;
                 self.markup.on = false;
                 self.focus_tag_input = true;
@@ -163,7 +180,14 @@ impl App {
         let plain = modifiers.is_none();
         match key {
             Key::Escape => {
-                if self.slideshow.on {
+                if let Some(compare) = &mut self.compare {
+                    // The tag menus go first, as the tag bar does.
+                    if compare.tags.iter().any(|menu| menu.open) {
+                        compare.tags = Default::default();
+                    } else {
+                        self.toggle_compare(ctx);
+                    }
+                } else if self.slideshow.on {
                     self.toggle_slideshow(ctx);
                 } else if self.crop.is_some() {
                     self.crop = None;
@@ -182,6 +206,14 @@ impl App {
                 }
             }
             Key::Enter if plain && self.crop.is_some() => self.apply_crop(),
+            // The arrows alone move one side or both, as Settings says; with
+            // Ctrl, the other way.
+            Key::ArrowLeft | Key::ArrowRight
+                if self.compare.is_some() && modifiers.command_only() =>
+            {
+                let delta = if key == Key::ArrowLeft { -1 } else { 1 };
+                self.step_compare(ctx, delta, !self.settings.compare_step_both);
+            }
             // Ctrl+Z undoes a step while drawing (see `Action::Revert`).
             Key::Z if self.annotating() && modifiers.command && modifiers.shift => {
                 self.step_annotations(ctx, markup::Command::Redo);
@@ -203,6 +235,9 @@ impl App {
 
     /// Do what `action`'s key does.
     pub(super) fn run(&mut self, ctx: &egui::Context, action: Action) {
+        if self.compare_takes(ctx, action) {
+            return;
+        }
         let has_file = self.current().is_some();
         match action {
             Action::QuickTag(index) if has_file => self.toggle_quick_tag(ctx, usize::from(index)),
@@ -227,7 +262,7 @@ impl App {
             Action::Filter => self.page = Some(Page::Filter),
             Action::Save => self.save(ctx, SaveMode::Overwrite),
             Action::SaveCopy => self.save(ctx, SaveMode::Copy),
-            Action::Open => self.open_dialog(ctx),
+            Action::Open => self.open_dialog(ctx, OpenFor::Viewing),
             Action::Revert if self.annotating() => {
                 self.step_annotations(ctx, markup::Command::Undo)
             }
@@ -260,6 +295,7 @@ impl App {
             }
             Action::Fullscreen => toggle_fullscreen(ctx),
             Action::Slideshow => self.toggle_slideshow(ctx),
+            Action::Compare => self.toggle_compare(ctx),
             Action::Help => self.page = Some(Page::Help(HelpTab::Keys)),
             Action::Trash => self.ask_trash(ctx),
             Action::Rename => self.start_rename(),
@@ -291,7 +327,8 @@ impl App {
 
     /// Act on media keys, and show the desktop what is playing.
     pub(super) fn media_keys(&mut self, ctx: &egui::Context) {
-        if self.media.is_none() && self.player.is_some() && !self.media_tried {
+        let playing = self.player.is_some() || self.compared_videos().is_some();
+        if self.media.is_none() && playing && !self.media_tried {
             self.media_tried = true;
             self.media = MediaKeys::new(ctx);
         }
@@ -299,7 +336,10 @@ impl App {
             return;
         };
         for request in keys.requests() {
-            let paused = self.player.as_ref().map(|(_, player)| player.paused);
+            let paused = match self.compared_videos() {
+                Some(pair) => Some(pair.paused()),
+                None => self.player.as_ref().map(|(_, player)| player.paused),
+            };
             match request {
                 media::Request::Play if paused == Some(true) => self.toggle_play(),
                 media::Request::Pause if paused == Some(false) => self.toggle_play(),
@@ -308,23 +348,39 @@ impl App {
                 media::Request::Previous => self.step(ctx, -1),
                 media::Request::SeekBy(seconds) => self.seek_by(seconds),
                 media::Request::SeekTo(time) => {
-                    if let Some((_, player)) = &mut self.player {
+                    if let Some(pair) = self.compared_videos() {
+                        pair.seek(time);
+                    } else if let Some((_, player)) = &mut self.player {
                         player.seek(time, true);
                     }
                 }
                 media::Request::Play | media::Request::Pause => {}
             }
         }
-        let now = self.player.as_ref().map(|(path, player)| media::Now {
-            title: path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
+        let title = |path: &Path| {
+            let name = path.file_name().unwrap_or_default();
+            name.to_string_lossy().into_owned()
+        };
+        let mut now = self.player.as_ref().map(|(path, player)| media::Now {
+            title: title(path),
             duration: player.duration(),
             playing: !player.paused,
             position: player.position,
         });
+        // Two videos compared show as the open one.
+        let open = self
+            .compare
+            .as_ref()
+            .map(|compare| title(&compare.paths[0]))
+            .unwrap_or_default();
+        if let Some(pair) = self.compared_videos() {
+            now = Some(media::Now {
+                title: open,
+                duration: pair.span().1,
+                playing: !pair.paused(),
+                position: pair.time().max(0.0),
+            });
+        }
         if let Some(keys) = &mut self.media {
             keys.show(now.as_ref());
         }
@@ -399,6 +455,10 @@ impl App {
     }
 
     pub(super) fn toggle_play(&mut self) {
+        if let Some(pair) = self.compared_videos() {
+            pair.toggle_play();
+            return;
+        }
         let trim = self
             .current()
             .and_then(|path| self.trims.get(path).copied());
@@ -420,6 +480,10 @@ impl App {
     }
 
     pub(super) fn seek_by(&mut self, offset: f64) {
+        if let Some(pair) = self.compared_videos() {
+            pair.seek(pair.time() + offset);
+            return;
+        }
         if let Some((_, player)) = &mut self.player {
             let time = player.position + offset;
             player.seek(time, true);
@@ -427,6 +491,10 @@ impl App {
     }
 
     pub(super) fn frame_step(&mut self, frames: i32) {
+        if let Some(pair) = self.compared_videos() {
+            pair.step(frames);
+            return;
+        }
         if let Some((_, player)) = &mut self.player {
             player.step(frames);
         }

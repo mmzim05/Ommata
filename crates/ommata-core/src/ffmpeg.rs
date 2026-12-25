@@ -16,6 +16,21 @@ pub fn start_time(input: &ff::format::context::Input) -> f64 {
     }
 }
 
+/// The matrix that turns a video frame's YUV into RGB, on the CPU and on the
+/// GPU: the one it is tagged with. Without a tag, or with one neither can
+/// convert, HD video is BT.709 and SD is BT.601, as players assume.
+pub fn video_matrix(frame: &ff::frame::Video) -> ff::ffi::AVColorSpace {
+    use ff::ffi::AVColorSpace::*;
+    // SAFETY: plain field read on a valid frame.
+    match unsafe { (*frame.as_ptr()).colorspace } {
+        AVCOL_SPC_BT2020_NCL | AVCOL_SPC_BT2020_CL => AVCOL_SPC_BT2020_NCL,
+        AVCOL_SPC_BT470BG | AVCOL_SPC_SMPTE170M => AVCOL_SPC_BT470BG,
+        tag @ (AVCOL_SPC_BT709 | AVCOL_SPC_SMPTE240M) => tag,
+        _ if frame.height() >= 720 => AVCOL_SPC_BT709,
+        _ => AVCOL_SPC_BT470BG,
+    }
+}
+
 /// Frame converter to RGBA at display size. Uses swscale's frame API, which
 /// spreads the work over all cores (a 4K frame is too slow on one) and reads
 /// colour range/space from the frames themselves.
@@ -31,14 +46,40 @@ impl Scaler {
             if context.is_null() {
                 return None;
             }
-            (*context).flags = ff::ffi::SwsFlags::SWS_BILINEAR as _;
+            // Without the last two, colours are off by up to 3 of 255.
+            (*context).flags = ff::ffi::SwsFlags::SWS_BILINEAR as u32
+                | ff::ffi::SwsFlags::SWS_ACCURATE_RND as u32
+                | ff::ffi::SwsFlags::SWS_FULL_CHR_H_INT as u32;
             (*context).threads = 0; // automatic
             Some(Self(context))
         }
     }
 
-    /// Convert `src` into `dst` as RGBA at `width`×`height`; false on failure.
+    /// Convert a video's frame `src` into `dst` as RGBA at `width`×`height`;
+    /// false on failure.
     pub fn run(
+        &mut self,
+        src: &ff::frame::Video,
+        dst: &mut ff::frame::Video,
+        width: u32,
+        height: u32,
+    ) -> bool {
+        let mut tagged = ff::frame::Video::empty();
+        // SAFETY: `tagged` is an empty frame that becomes a new reference to
+        // the pixels of `src`, and lets go of it when dropped. Only its own
+        // tag changes, not that of `src`.
+        unsafe {
+            if ff::ffi::av_frame_ref(tagged.as_mut_ptr(), src.as_ptr()) < 0 {
+                return false;
+            }
+            (*tagged.as_mut_ptr()).colorspace = video_matrix(src);
+        }
+        self.run_still(&tagged, dst, width, height)
+    }
+
+    /// `run` for a still picture, whose size says nothing about its matrix:
+    /// an untagged one is BT.601.
+    pub fn run_still(
         &mut self,
         src: &ff::frame::Video,
         dst: &mut ff::frame::Video,
@@ -266,4 +307,98 @@ pub fn to_bitmap(frame: &ff::frame::Video) -> Bitmap {
         dst.copy_from_slice(src[..width * 4].as_chunks::<4>().0);
     }
     Bitmap::new([width, height], pixels)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ff::ffi::AVColorSpace;
+
+    /// A 4:2:0 frame of one limited range colour.
+    fn flat(yuv: [u8; 3], [width, height]: [u32; 2], tag: AVColorSpace) -> ff::frame::Video {
+        let mut frame = ff::frame::Video::new(ff::format::Pixel::YUV420P, width, height);
+        for (plane, value) in yuv.into_iter().enumerate() {
+            frame.data_mut(plane).fill(value);
+        }
+        // SAFETY: plain field writes on a valid frame.
+        unsafe {
+            (*frame.as_mut_ptr()).colorspace = tag;
+            (*frame.as_mut_ptr()).color_range = ff::ffi::AVColorRange::AVCOL_RANGE_MPEG;
+        }
+        frame
+    }
+
+    /// The exact RGB of a limited range `yuv` for the matrix with these weights
+    /// of red and blue.
+    fn exact(yuv: [u8; 3], [red, blue]: [f64; 2]) -> [f64; 3] {
+        let [y, cb, cr] = yuv.map(f64::from);
+        let (y, cb, cr) = (
+            (y - 16.0) / 219.0,
+            (cb - 128.0) / 224.0,
+            (cr - 128.0) / 224.0,
+        );
+        let r = y + 2.0 * (1.0 - red) * cr;
+        let b = y + 2.0 * (1.0 - blue) * cb;
+        let g = (y - red * r - blue * b) / (1.0 - red - blue);
+        [r, g, b].map(|value| value.clamp(0.0, 1.0) * 255.0)
+    }
+
+    /// Untagged HD video is BT.709 and SD is BT.601, as on the GPU, and a tag
+    /// wins over the size (#78).
+    #[test]
+    fn video_converts_with_its_matrix() {
+        use AVColorSpace::*;
+        const BT601: [f64; 2] = [0.299, 0.114];
+        const BT709: [f64; 2] = [0.2126, 0.0722];
+        const BT2020: [f64; 2] = [0.2627, 0.0593];
+        const HD: [u32; 2] = [1920, 1080];
+        const SD: [u32; 2] = [720, 576];
+        let cases = [
+            (HD, AVCOL_SPC_UNSPECIFIED, BT709),
+            (SD, AVCOL_SPC_UNSPECIFIED, BT601),
+            (HD, AVCOL_SPC_SMPTE170M, BT601),
+            (HD, AVCOL_SPC_BT470BG, BT601),
+            (SD, AVCOL_SPC_BT709, BT709),
+            (HD, AVCOL_SPC_SMPTE240M, [0.212, 0.087]),
+            (HD, AVCOL_SPC_BT2020_NCL, BT2020),
+            (HD, AVCOL_SPC_BT2020_CL, BT2020),
+        ];
+        let mut scaler = Scaler::new().unwrap();
+        let mut rgba = ff::frame::Video::empty();
+        for (size, tag, weights) in cases {
+            // As it is, and scaled down: swscale has a path for each.
+            for [width, height] in [size, [640, 360]] {
+                for yuv in [
+                    [126, 110, 140],
+                    [60, 120, 150],
+                    [180, 140, 100],
+                    [16, 128, 128],
+                ] {
+                    assert!(scaler.run(&flat(yuv, size, tag), &mut rgba, width, height));
+                    let expected = exact(yuv, weights);
+                    for pixel in rgba.data(0)[..width as usize * 4].as_chunks::<4>().0 {
+                        for (value, expected) in pixel.iter().zip(expected) {
+                            assert!(
+                                (f64::from(*value) - expected).abs() <= 1.0,
+                                "{tag:?} {size:?} to {width}x{height}: {yuv:?} is {pixel:?}, \
+                                 not {expected:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// FFmpeg's configure drops a decoder whose dependency is missing with no
+    /// more than a warning, as it does png without zlib.
+    #[test]
+    fn lossless_and_intermediate_decoders_are_built_in() {
+        for name in [
+            "ffv1", "ffvhuff", "huffyuv", "utvideo", "magicyuv", "dnxhd", "cfhd", "rawvideo",
+            "v210", "jpeg2000", "png",
+        ] {
+            assert!(ff::decoder::find_by_name(name).is_some(), "{name}");
+        }
+    }
 }

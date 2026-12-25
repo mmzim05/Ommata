@@ -172,8 +172,7 @@ impl EmbeddedPlayer {
         let outer = ui.available_rect_before_wrap();
         ui.painter().rect_filled(outer, 0.0, style.background);
         let ctx = ui.ctx().clone();
-        if let Some(gpu) = &mut self.gpu {
-            gpu.register();
+        if let Some(gpu) = &self.gpu {
             gpu.collect_garbage();
         }
         let bar_height = if style.controls == no_controls() {

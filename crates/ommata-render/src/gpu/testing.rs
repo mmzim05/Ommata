@@ -3,15 +3,13 @@
 use super::*;
 
 impl Gpu {
-    /// The screen texture's pixels (RGBA rows, top-down) and size.
-    pub fn read_screen(&self) -> (Vec<u8>, [u32; 2]) {
-        match &self.screen {
-            Some((texture, _)) => (
-                read_texture(&self.device, &self.queue, texture),
-                [texture.width(), texture.height()],
-            ),
-            None => (Vec::new(), [0, 0]),
-        }
+    /// The pixels (RGBA rows, top-down) and size of `screen`.
+    pub fn read_screen(&self, screen: &ScreenTexture) -> (Vec<u8>, [u32; 2]) {
+        let texture = &screen.texture;
+        (
+            read_texture(&self.device, &self.queue, texture),
+            [texture.width(), texture.height()],
+        )
     }
 }
 

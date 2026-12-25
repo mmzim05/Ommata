@@ -2,6 +2,7 @@
 //! Edits stay in memory per file until the user saves (overwrite in place) or
 //! saves a copy (`name-edit.ext`).
 
+use crate::instance::Instance;
 use crate::media::{self, MediaKeys};
 use crate::update::{self, Updater};
 use eframe::egui::{
@@ -42,6 +43,8 @@ use std::time::{Duration, Instant};
 mod bars;
 mod canvas;
 mod chrome;
+mod compare;
+mod compare_view;
 mod dialogs;
 mod edits;
 mod files;
@@ -53,7 +56,9 @@ mod settings_ui;
 mod slideshow;
 mod timeline;
 
+use self::canvas::edited_image;
 use self::chrome::*;
+use self::compare::{Compare, CompareOffer};
 use self::folder::Folder;
 use self::keys_ui::*;
 use self::settings_ui::*;
@@ -103,6 +108,26 @@ impl Loader {
 pub struct Start {
     files: Vec<PathBuf>,
     index: usize,
+    /// The file to compare it with.
+    compare: Option<PathBuf>,
+}
+
+impl Start {
+    /// Open the first file compared with `path`.
+    pub fn compared_with(self, path: PathBuf) -> Self {
+        Self {
+            compare: Some(path),
+            ..self
+        }
+    }
+}
+
+/// What the file picked in the Open dialog is for.
+#[derive(Clone, Copy, PartialEq)]
+enum OpenFor {
+    Viewing,
+    /// To compare the open file with.
+    Compare,
 }
 
 /// Turn a CLI path (file or folder) into a file list and start decoding.
@@ -123,7 +148,11 @@ pub fn resolve_start(path: &Path, loader: &Loader) -> Start {
     {
         loader.spawn(first.clone());
     }
-    Start { files, index }
+    Start {
+        files,
+        index,
+        compare: None,
+    }
 }
 
 /// A picture the canvas drew, kept to draw again while the next file has
@@ -284,9 +313,15 @@ pub struct App {
     layers: HashMap<PathBuf, Layer>,
     markup: Markup,
     slideshow: Slideshow,
+    /// The comparison of the open file with another, while it is on screen.
+    compare: Option<Compare>,
+    /// The offer to compare a file just opened with the one before it.
+    compare_offer: Option<CompareOffer>,
+    /// Files arrive here from ommatas started while this one runs.
+    instance: Option<Instance>,
     /// The Open dialog while it is up: it runs on its own thread so the window
     /// keeps answering the compositor (a blocked one shows "not responding").
-    open_choice: Option<Receiver<Option<PathBuf>>>,
+    open_choice: Option<(Receiver<Option<PathBuf>>, OpenFor)>,
     trims: HashMap<PathBuf, Trim>,
     trim_mode: bool,
     snap_sender: Sender<(PathBuf, f64)>,
@@ -453,6 +488,9 @@ impl App {
             layers: HashMap::new(),
             markup: Markup::default(),
             slideshow: Slideshow::default(),
+            compare: None,
+            compare_offer: None,
+            instance: None,
             open_choice: None,
             trims: HashMap::new(),
             trim_mode: false,
@@ -509,8 +547,12 @@ impl App {
             renderer,
             video_decoding,
         };
-        if let Some(start) = start {
+        if let Some(mut start) = start {
+            let compare = start.compare.take();
             app.open_start(ctx, start);
+            if let Some(path) = compare {
+                app.start_compare(ctx, &path);
+            }
         }
         app
     }
@@ -670,24 +712,26 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.theme.poll(&ctx);
         self.poll(&ctx);
-        if let Some(gpu) = &mut self.gpu {
-            gpu.register();
+        if let Some(gpu) = &self.gpu {
             gpu.collect_garbage();
         }
         self.subtitle_font
             .update(&ctx, &self.settings.subtitle_font);
 
-        let dropped = ctx.input(|input| {
+        self.finish_compare(&ctx);
+        let dropped: Vec<PathBuf> = ctx.input(|input| {
             input
                 .raw
                 .dropped_files
-                .first()
+                .iter()
                 .map(|file| file.path().to_path_buf())
                 .filter(|path| !path.as_os_str().is_empty())
+                .collect()
         });
-        if let Some(path) = dropped {
-            self.open_path(&ctx, &path);
+        if !dropped.is_empty() {
+            self.open_files(&ctx, &dropped);
         }
+        self.take_handed_files(&ctx);
         self.keys(&ctx);
 
         // Video clock and trim-range preview.
@@ -711,6 +755,8 @@ impl eframe::App for App {
                 player.set_paused(true);
             }
         }
+
+        next = next.or(self.update_compare(&ctx));
 
         // A video just opened: its tracks are known, so turn on the
         // subtitles chosen for the one before.
@@ -743,7 +789,8 @@ impl eframe::App for App {
         if active {
             self.chrome_until = now + CHROME_SECS;
         }
-        let pinned = self.confirm_quit
+        let pinned = self.compare_offered(&ctx)
+            || self.confirm_quit
             || self.confirm_trash.is_some()
             || self.confirm_delete.is_some()
             || self.confirm_overwrite.is_some()
@@ -769,8 +816,12 @@ impl eframe::App for App {
         let background = lerp(Color32::BLACK, self.theme.palette.bg, lit);
         let rect = ui.max_rect();
         ui.painter().rect_filled(rect, 0.0, background);
-        self.canvas(ui, rect);
-        self.nav_arrows(ui, rect);
+        if self.compare.is_some() {
+            self.compare_canvas(ui, rect);
+        } else {
+            self.canvas(ui, rect);
+            self.step_arrows(ui, rect);
+        }
 
         self.bottom_bar_top = None;
         // A slideshow can keep the bars away altogether.
@@ -778,7 +829,11 @@ impl eframe::App for App {
             self.slideshow.on && self.settings.slideshow_hide_top,
             self.slideshow.on && self.settings.slideshow_hide_progress,
         );
-        if opacity > 0.0 {
+        if self.compare.is_some() {
+            if opacity > 0.0 {
+                self.compare_bars(&ctx, opacity);
+            }
+        } else if opacity > 0.0 {
             let top = if hide_top {
                 None
             } else {

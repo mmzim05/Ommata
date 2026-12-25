@@ -1,5 +1,6 @@
 mod app;
 mod desktop;
+mod instance;
 mod media;
 mod update;
 
@@ -17,7 +18,22 @@ fn main() -> eframe::Result {
         println!("ommata {}", update::VERSION);
         return Ok(());
     }
-    let start_path = args.first().map(std::path::PathBuf::from);
+    let compare = args.first().is_some_and(|arg| arg == "--compare");
+    if compare && args.len() != 3 {
+        eprintln!("usage: ommata --compare LEFT RIGHT");
+        std::process::exit(2);
+    }
+    let files: Vec<std::path::PathBuf> = args[usize::from(compare)..]
+        .iter()
+        .take(if compare { 2 } else { 1 })
+        .map(std::path::PathBuf::from)
+        .collect();
+    let instance = match instance::claim(&files) {
+        instance::Claim::First(instance) => instance,
+        instance::Claim::HandedOver => return Ok(()),
+    };
+    let mut files = files.into_iter();
+    let (start_path, compare_path) = (files.next(), files.next());
     if let Err(error) = ffmpeg_next::init() {
         eprintln!("ommata: ffmpeg init failed: {error}");
     }
@@ -26,6 +42,10 @@ fn main() -> eframe::Result {
     // Start decoding the first image before the window and Vulkan device exist.
     let loader = app::Loader::new();
     let start = start_path.map(|path| app::resolve_start(&path, &loader));
+    let start = match compare_path {
+        Some(path) => start.map(|start| start.compared_with(path)),
+        None => start,
+    };
 
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -54,7 +74,11 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "ommata",
         options,
-        Box::new(move |creation| Ok(Box::new(app::App::new(creation, loader, start)))),
+        Box::new(move |creation| {
+            let mut app = app::App::new(creation, loader, start);
+            app.listen(&creation.egui_ctx, instance);
+            Ok(Box::new(app))
+        }),
     )
 }
 

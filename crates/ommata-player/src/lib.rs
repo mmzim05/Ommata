@@ -5,8 +5,10 @@
 pub mod grain;
 mod hwaccel;
 pub mod nvdec;
+pub mod pair;
 pub mod preview;
 pub mod subtitle;
+pub mod sync;
 pub mod vaapi;
 pub mod video;
 pub mod waveform;

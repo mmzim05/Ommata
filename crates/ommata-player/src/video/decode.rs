@@ -47,6 +47,75 @@ pub(super) fn drag_size(width: u32, height: u32) -> (u32, u32) {
     (DRAG_MAX_WIDTH, ((scaled as u32) & !1).max(2))
 }
 
+/// What a stream decodes on. Outlives the decoder it opened.
+pub(crate) enum Hardware {
+    Vaapi(VaDevice, ff::Codec),
+    /// Where VA-API can't decode right, NVDEC does, and the frames are copied
+    /// out of it.
+    Nvdec(NvdecDevice, ff::Codec),
+    Cpu,
+}
+
+impl Hardware {
+    /// The device for a video stream: the GPU where `use_gpu` and the driver
+    /// allow it.
+    pub(crate) fn for_stream(
+        parameters: &ff::codec::Parameters,
+        codec: ff::codec::Id,
+        use_gpu: bool,
+    ) -> Self {
+        if !use_gpu {
+            return Self::Cpu;
+        }
+        let vaapi = vaapi::decoder(codec)
+            .and_then(|decoder| Some((VaDevice::open()?, decoder)))
+            .filter(|(device, _)| device.decodes(parameters));
+        if let Some((device, decoder)) = vaapi {
+            return Self::Vaapi(device, decoder);
+        }
+        nvdec::wanted(codec)
+            .then(|| nvdec::decoder(codec))
+            .flatten()
+            .and_then(|decoder| Some(Self::Nvdec(NvdecDevice::open()?, decoder)))
+            .unwrap_or(Self::Cpu)
+    }
+
+    /// The display VA-API surfaces are exported from.
+    fn va_display(&self) -> Option<VaDisplay> {
+        match self {
+            Self::Vaapi(device, _) => Some(device.display()),
+            _ => None,
+        }
+    }
+
+    /// Open the decoder set up in `codec` on this device. VA-API allocates
+    /// `surfaces` beyond what the decoder itself needs.
+    pub(crate) fn open(
+        &self,
+        mut codec: ff::codec::Context,
+        surfaces: i32,
+    ) -> Result<ff::decoder::Video, ff::Error> {
+        match self {
+            Self::Vaapi(device, decoder) => {
+                // The GPU decodes; extra CPU frame threads would only add latency.
+                device.attach(&mut codec, surfaces);
+                codec.decoder().open_as(*decoder)?.video()
+            }
+            Self::Nvdec(device, decoder) => {
+                device.attach(&mut codec);
+                codec.decoder().open_as(*decoder)?.video()
+            }
+            Self::Cpu => {
+                codec.set_threading(ff::codec::threading::Config {
+                    kind: ff::codec::threading::Type::Frame,
+                    count: 0,
+                });
+                codec.decoder().video()
+            }
+        }
+    }
+}
+
 /// Decode thread: plays from the seek the UI last sent, or fills the drag
 /// cache while a drag is active. With `use_gpu`, supported codecs decode on
 /// the GPU and frames are handed over as VA-API surfaces.
@@ -79,34 +148,11 @@ pub(super) fn decode(
     };
     let frame = 1.0 / fps;
     let turns = display_turns(&video_stream);
-    let mut video_codec = ff::codec::Context::from_parameters(video_stream.parameters())?;
+    let video_codec = ff::codec::Context::from_parameters(video_stream.parameters())?;
     let video_codec_id = video_codec.id();
-    let hardware = use_gpu
-        .then(|| vaapi::decoder(video_codec.id()))
-        .flatten()
-        .and_then(|codec| Some((VaDevice::open()?, codec)))
-        .filter(|(device, _)| device.decodes(&video_stream.parameters()));
-    let va_display = hardware.as_ref().map(|(device, _)| device.display());
-    // Where VA-API can't decode right, NVDEC does, and the frames are copied
-    // out of it.
-    let nvdec = (use_gpu && hardware.is_none() && nvdec::wanted(video_codec.id()))
-        .then(|| nvdec::decoder(video_codec.id()))
-        .flatten()
-        .and_then(|codec| Some((NvdecDevice::open()?, codec)));
-    let mut video_decoder = if let Some((device, codec)) = &hardware {
-        // The GPU decodes; extra CPU frame threads would only add latency.
-        device.attach(&mut video_codec, EXTRA_SURFACES);
-        video_codec.decoder().open_as(*codec)?.video()?
-    } else if let Some((device, codec)) = &nvdec {
-        device.attach(&mut video_codec);
-        video_codec.decoder().open_as(*codec)?.video()?
-    } else {
-        video_codec.set_threading(ff::codec::threading::Config {
-            kind: ff::codec::threading::Type::Frame,
-            count: 0,
-        });
-        video_codec.decoder().video()?
-    };
+    let hardware = Hardware::for_stream(&video_stream.parameters(), video_codec_id, use_gpu);
+    let va_display = hardware.va_display();
+    let mut video_decoder = hardware.open(video_codec, EXTRA_SURFACES)?;
 
     let mut audio = AudioTrack::open(&input);
     let audio_index = audio.as_ref().map_or(usize::MAX, |track| track.index);

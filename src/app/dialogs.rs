@@ -13,7 +13,7 @@ impl App {
         let settings = self.settings.clone();
         let mut new_settings = settings.clone();
         let mut next = Some(page);
-        let current = self.current().cloned();
+        let current = self.tagged(ctx);
         let known = self.folder_tags();
         let mut meta = current.as_deref().map(|path| self.meta_of(path));
         let mut panel_change = None;
@@ -324,6 +324,10 @@ impl App {
             self.notify(ctx, "Save or revert your edits first");
             return;
         }
+        // Else the new version would hand its file to this one and exit.
+        if let Some(instance) = self.instance.take() {
+            instance.release();
+        }
         match update::restart(self.current().map(PathBuf::as_path)) {
             Ok(()) => {
                 self.quitting = true;
@@ -381,17 +385,24 @@ impl App {
     }
 
     pub(super) fn toast(&mut self, ctx: &egui::Context) {
-        let Some((message, until)) = &self.toast else {
+        let Some((message, until)) = self.toast.clone() else {
             return;
         };
         let now = ctx.input(|input| input.time);
-        if now > *until {
+        if now > until {
             self.toast = None;
             return;
         }
         ctx.request_repaint_after(Duration::from_secs_f64(until - now));
         let palette = self.theme.palette;
-        let offset = if self.player.is_some() { -84.0 } else { -24.0 };
+        // Above the player's bar, which has a second row for two videos.
+        let offset = if self.compared_videos().is_some() {
+            -100.0
+        } else if self.player.is_some() {
+            -84.0
+        } else {
+            -24.0
+        };
         // An area lays out inside last frame's size, so a toast reusing the
         // area of a shorter one would wrap into it. Each message gets its own
         // area, sized in an invisible first pass, and the text never wraps.

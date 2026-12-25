@@ -30,9 +30,10 @@ const CACHE_MAGIC: &[u8; 4] = b"OWV1";
 const REMOTE_SAMPLES: usize = 120;
 const SAMPLE_SECS: f64 = 0.5;
 
-/// Loudness per BUCKET_SECS of a file's audio, filled in by a background scan.
-#[derive(Default)]
+/// Loudness per bucket of a file's audio, filled in by a background scan.
 pub struct Waveform {
+    /// How much audio each level stands for.
+    bucket_secs: f64,
     levels: Mutex<Vec<f32>>,
     /// Buckets scanned so far, by all threads.
     scanned: AtomicUsize,
@@ -45,10 +46,66 @@ pub struct Waveform {
     pub done: AtomicBool,
     /// Set when the file has no decodable audio.
     pub none: AtomicBool,
-    cancel: AtomicBool,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Default for Waveform {
+    fn default() -> Self {
+        Self::new(BUCKET_SECS, Arc::default())
+    }
+}
+
+/// The loudness (RMS) of each `bucket_secs` of the audio of `path`. Blocks
+/// until the whole file is read, or `cancel` is set: then the levels stop
+/// short.
+pub(crate) fn levels(
+    path: &std::path::Path,
+    bucket_secs: f64,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Vec<f32>, ff::Error> {
+    let waveform = Waveform::new(bucket_secs, cancel.clone());
+    scan_whole(path, &waveform, &Waker::silent())?;
+    Ok(std::mem::take(&mut lock(&waveform.levels)))
+}
+
+/// Samples that show whether a long file's audio is silent.
+const SILENCE_SAMPLES: usize = 24;
+
+/// Whether short samples across a long file are all quieter than `limit`.
+/// Never for a short file: reading it whole is as quick, and sure.
+pub(crate) fn sampled_silent(
+    path: &std::path::Path,
+    limit: f32,
+    cancel: &Arc<AtomicBool>,
+) -> Result<bool, ff::Error> {
+    let input = ff::format::input(path)?;
+    if (input.duration() as f64) < SPLIT_SECS * f64::from(ff::ffi::AV_TIME_BASE) {
+        return Ok(false);
+    }
+    drop(input);
+    let waveform = Waveform::new(BUCKET_SECS, cancel.clone());
+    let all: Vec<usize> = (0..SILENCE_SAMPLES).collect();
+    sample(path, &waveform, &Waker::silent(), SILENCE_SAMPLES, &all)?;
+    // Samples that couldn't be read prove nothing.
+    let complete = waveform.sampled.load(Relaxed) == SILENCE_SAMPLES;
+    Ok(complete && lock(&waveform.rough).iter().all(|level| *level < limit))
 }
 
 impl Waveform {
+    fn new(bucket_secs: f64, cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            bucket_secs,
+            levels: Mutex::default(),
+            scanned: AtomicUsize::new(0),
+            rough: Mutex::default(),
+            rough_widths: Mutex::default(),
+            sampled: AtomicUsize::new(0),
+            done: AtomicBool::new(false),
+            none: AtomicBool::new(false),
+            cancel,
+        }
+    }
+
     /// Start scanning the audio of `path`; `waker` is called as levels arrive.
     pub fn spawn(path: PathBuf, waker: Waker) -> Arc<Self> {
         let waveform = Arc::new(Self::default());
@@ -106,7 +163,7 @@ impl Waveform {
         } else {
             &full
         };
-        let total = ((duration / BUCKET_SECS).ceil() as usize).max(1);
+        let total = ((duration / self.bucket_secs).ceil() as usize).max(1);
         let loudest = |levels: &[f32], first: usize, last: usize| {
             levels
                 .get(first..last.min(levels.len()))
@@ -132,12 +189,6 @@ impl Waveform {
             out.iter_mut().for_each(|value| *value /= max);
         }
         out
-    }
-}
-
-impl Drop for Waveform {
-    fn drop(&mut self) {
-        self.cancel.store(true, Relaxed);
     }
 }
 
@@ -291,7 +342,7 @@ fn sample(
     if duration <= 0.0 {
         return Err(ff::Error::StreamNotFound);
     }
-    let total = (duration / BUCKET_SECS).ceil() as usize;
+    let total = (duration / waveform.bucket_secs).ceil() as usize;
     let spacing = duration / samples as f64;
     let mut frame = ff::frame::Audio::empty();
     let mut converter = AudioConverter::new(ff::ChannelLayout::MONO, 1);
@@ -330,7 +381,7 @@ fn sample(
                     if time >= from + SAMPLE_SECS {
                         break 'packets;
                     }
-                    let here = (time / BUCKET_SECS) as usize;
+                    let here = (time / waveform.bucket_secs) as usize;
                     if bucket != Some(here) && count > 0 {
                         level = level.max((sum / count as f64).sqrt() as f32);
                         (sum, count) = (0.0, 0);
@@ -351,8 +402,8 @@ fn sample(
         // (narrower widths) arrive; it never covers a finer one.
         let wide = width(index);
         let half = spacing * wide as f64 / 2.0;
-        let first = ((from - half) / BUCKET_SECS).max(0.0) as usize;
-        let last = (((from + half) / BUCKET_SECS) as usize).min(total);
+        let first = ((from - half) / waveform.bucket_secs).max(0.0) as usize;
+        let last = (((from + half) / waveform.bucket_secs) as usize).min(total);
         {
             let mut rough = lock(&waveform.rough);
             let mut widths = lock(&waveform.rough_widths);
@@ -377,20 +428,17 @@ fn sample(
     Ok(())
 }
 
-/// Scan the whole file: a long local one in stretches side by side; a short
-/// one in one go; a long one on a network share only roughly.
-fn scan_all(
-    path: &std::path::Path,
-    waveform: &Arc<Waveform>,
-    waker: &Waker,
-) -> Result<(), ff::Error> {
-    let duration = {
-        let input = ff::format::input(path)?;
-        audio_stream(&input).ok_or(ff::Error::StreamNotFound)?;
-        input.duration().max(0) as f64 / f64::from(ff::ffi::AV_TIME_BASE)
-    };
-    let remote = ommata_core::readahead::is_remote(path);
-    if remote && duration >= SPLIT_SECS {
+/// The length in seconds of `path`, which must have audio.
+fn audio_duration(path: &std::path::Path) -> Result<f64, ff::Error> {
+    let input = ff::format::input(path)?;
+    audio_stream(&input).ok_or(ff::Error::StreamNotFound)?;
+    Ok(input.duration().max(0) as f64 / f64::from(ff::ffi::AV_TIME_BASE))
+}
+
+/// Scan the file for its waveform: all of it, but a long one on a network
+/// share only roughly.
+fn scan_all(path: &std::path::Path, waveform: &Waveform, waker: &Waker) -> Result<(), ff::Error> {
+    if ommata_core::readahead::is_remote(path) && audio_duration(path)? >= SPLIT_SECS {
         // Reading a whole film over the network would take minutes, so the
         // rough waveform is the one it keeps.
         sample_all(path, waveform, waker)?;
@@ -399,6 +447,13 @@ fn scan_all(
         *lock(&waveform.levels) = rough;
         return Ok(());
     }
+    scan_whole(path, waveform, waker)
+}
+
+/// Scan the whole file: a long one in stretches side by side; a short one in
+/// one go.
+fn scan_whole(path: &std::path::Path, waveform: &Waveform, waker: &Waker) -> Result<(), ff::Error> {
+    let duration = audio_duration(path)?;
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let threads = if duration < SPLIT_SECS {
         1
@@ -501,7 +556,7 @@ fn scan(
                 if time < from {
                     continue;
                 }
-                let index = (time / BUCKET_SECS).max(0.0) as usize;
+                let index = (time / waveform.bucket_secs).max(0.0) as usize;
                 if index != bucket && count > 0 {
                     flush(waveform, &mut levels, bucket, sum, count);
                     (sum, count) = (0.0, 0);

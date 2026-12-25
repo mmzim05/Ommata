@@ -180,40 +180,59 @@ impl App {
         }
     }
 
-    /// The tag bar, just under the top bar at `top`: rating, label, a field
-    /// to add tags, and Edit tags for removing them.
+    /// The tag bar, just under the top bar at `top`.
     pub(super) fn tag_bar(&mut self, ctx: &egui::Context, top: f32, opacity: f32) {
         let Some(path) = self.current().cloned() else {
             return;
         };
-        let palette = self.theme.palette;
-        let mut meta = self.meta_of(&path);
         let mut input = std::mem::take(&mut self.tag_input);
         let focus = std::mem::take(&mut self.focus_tag_input);
-        let mut result = (false, false);
-        let known = self.known_tags();
-        let reject_key = self.key_name(Action::Reject);
-        let shown = egui::Area::new(Id::unique("tag bar"))
-            .anchor(Align2::CENTER_TOP, vec2(0.0, top + 6.0))
-            .show(ctx, |ui| {
-                ui.set_opacity(opacity);
-                bar_frame(&palette).show(ui, |ui| {
-                    let reject = reject_key.as_deref();
-                    result = tags::bar(ui, &mut meta, &mut input, focus, &known, reject, &palette);
-                });
-            });
-        self.tag_bar_height = shown.response.rect.height();
+        let area =
+            egui::Area::new(Id::unique("tag bar")).anchor(Align2::CENTER_TOP, vec2(0.0, top + 6.0));
+        let room = ctx.content_rect().width();
+        let (rect, edit) = self.tag_fields(ctx, area, room, &path, &mut input, focus, opacity);
+        self.tag_bar_height = rect.height();
         self.tag_input = input;
-        let (changed, edit) = result;
-        if changed {
-            self.set_meta(ctx, &path, meta);
-        }
         if edit {
             self.page = Some(Page::Tags);
         }
     }
 
-    /// The file name (click to rename), the unsaved dot and the position.
+    /// What tags the file at `path`, in `area` with `room` points of width:
+    /// rating, label, a field to add tags that holds `input`, and Edit tags for
+    /// removing them. Returns where it is, and whether Edit tags was clicked.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn tag_fields(
+        &mut self,
+        ctx: &egui::Context,
+        area: egui::Area,
+        room: f32,
+        path: &Path,
+        input: &mut String,
+        focus: bool,
+        opacity: f32,
+    ) -> (Rect, bool) {
+        let palette = self.theme.palette;
+        let mut meta = self.meta_of(path);
+        let known = self.known_tags();
+        let reject_key = self.key_name(Action::Reject);
+        let shown = area.show(ctx, |ui| {
+            ui.set_opacity(opacity);
+            let bar = bar_frame(&palette).show(ui, |ui| {
+                ui.set_max_width(room - 2.0 * BAR_MARGIN - 24.0);
+                let reject = reject_key.as_deref();
+                tags::bar(ui, &mut meta, input, focus, &known, reject, &palette)
+            });
+            bar.inner
+        });
+        let (changed, edit) = shown.inner;
+        if changed {
+            self.set_meta(ctx, path, meta);
+        }
+        (shown.response.rect, edit)
+    }
+
+    /// The file's name, which renames it, and its place in the folder.
     pub(super) fn top_name(
         &mut self,
         ctx: &egui::Context,
@@ -407,6 +426,9 @@ impl App {
             if icon_toggle(ui, Icon::Slideshow, self.slideshow.on, &tip).clicked() {
                 self.toggle_slideshow(ctx);
             }
+        }
+        if self.can_compare() {
+            self.compare_button(ctx, ui, palette);
         }
         if icon_toggle(ui, Icon::Tag, self.tag_bar, "Tags and rating (Ctrl+K)").clicked() {
             self.toggle_tag_bar();

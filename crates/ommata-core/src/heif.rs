@@ -45,7 +45,7 @@ pub fn read(path: &Path) -> Result<crate::picture::Read, String> {
     let mut scaler = crate::ffmpeg::Scaler::new().ok_or("can't allocate a pixel converter")?;
     let (mut frame, mut rgba) = (ff::frame::Video::empty(), ff::frame::Video::empty());
     let mut place = |index: usize, frame: &ff::frame::Video| -> Result<(), String> {
-        if !scaler.run(frame, &mut rgba, frame.width(), frame.height()) {
+        if !scaler.run_still(frame, &mut rgba, frame.width(), frame.height()) {
             return Err("can't convert a tile's pixels".into());
         }
         for tile in layout.tiles.iter().filter(|tile| tile.stream == index) {

@@ -134,9 +134,29 @@ impl App {
         }
     }
 
-    /// Change the current file's tags with `change`.
+    /// The file that tags go to: the open one, or one side of a comparison.
+    pub(super) fn tagged(&self, ctx: &egui::Context) -> Option<PathBuf> {
+        match &self.compare {
+            Some(compare) => {
+                let side = compare.tagged_side(ctx, self.page.is_some());
+                Some(compare.paths[side.index()].clone())
+            }
+            None => self.current().cloned(),
+        }
+    }
+
+    /// Read the sidecar of a file that may be from outside the folder, so
+    /// that tagging it adds to what is there.
+    pub(super) fn ensure_meta(&mut self, path: &Path) {
+        if !self.folder.meta.contains_key(path) {
+            let meta = sidecar::read(path);
+            self.folder.meta.insert(path.to_path_buf(), meta);
+        }
+    }
+
+    /// Change the tags of the file they go to with `change`.
     pub(super) fn edit_meta(&mut self, ctx: &egui::Context, change: impl FnOnce(&mut Meta)) {
-        let Some(path) = self.current().cloned() else {
+        let Some(path) = self.tagged(ctx) else {
             return;
         };
         let mut meta = self.meta_of(&path);
@@ -173,7 +193,7 @@ impl App {
 
     /// Keep the current file's tags to paste onto others.
     pub(super) fn copy_tags(&mut self, ctx: &egui::Context) {
-        let Some(path) = self.current().cloned() else {
+        let Some(path) = self.tagged(ctx) else {
             return;
         };
         let tags: std::collections::BTreeSet<String> = self
@@ -264,6 +284,39 @@ impl App {
         self.current().and_then(|path| library::kind(path))
     }
 
+    /// Take the files that later starts of ommata hand over.
+    pub fn listen(&mut self, ctx: &egui::Context, instance: Option<Instance>) {
+        if let Some(instance) = &instance {
+            instance.attach(ctx);
+        }
+        self.instance = instance;
+    }
+
+    /// Open what later starts of ommata handed over, and have the desktop
+    /// point out the window: it may be on another workspace.
+    pub(super) fn take_handed_files(&mut self, ctx: &egui::Context) {
+        let requests = self.instance.as_ref().map(Instance::requests);
+        for files in requests.unwrap_or_default() {
+            self.open_files(ctx, &files);
+            ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Informational,
+            ));
+        }
+    }
+
+    /// Open files that came from outside the window: two are compared, one
+    /// may be with the file it replaces.
+    pub(super) fn open_files(&mut self, ctx: &egui::Context, files: &[PathBuf]) {
+        match files {
+            [path, other] => {
+                self.open_path(ctx, path);
+                self.start_compare(ctx, other);
+            }
+            [path, ..] => self.open_and_offer(ctx, path),
+            [] => {}
+        }
+    }
+
     pub(super) fn open_path(&mut self, ctx: &egui::Context, path: &Path) {
         let start = resolve_start(path, &self.loader);
         self.open_start(ctx, start);
@@ -271,6 +324,9 @@ impl App {
 
     /// Show file `index`: start or reuse decodes, preload neighbours, drop the rest.
     pub(super) fn go(&mut self, ctx: &egui::Context, index: usize) {
+        // Another file on screen ends a comparison.
+        self.abandon_compare();
+        self.compare_offer = None;
         if self.folder.files.is_empty() {
             self.player = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Title("Ommata".into()));
@@ -352,12 +408,19 @@ impl App {
                 });
             }
         }
-        if library::kind(&path).is_some_and(Kind::plays) && self.player.is_none() {
-            let use_gpu = self.gpu.as_ref().is_some_and(|gpu| !gpu.failed);
+        // Compared videos have their own players.
+        let plays = library::kind(&path).is_some_and(Kind::plays);
+        if plays && self.player.is_none() && self.compared_videos().is_none() {
+            let use_gpu = self.use_gpu();
             let player = Player::open(path.clone(), &screen::waker(ctx), use_gpu);
             self.player = Some((path, player));
         }
         self.sync_waveform(ctx);
+    }
+
+    /// Whether video decodes on the GPU.
+    pub(super) fn use_gpu(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|gpu| !gpu.failed)
     }
 
     /// Keep a waveform scan running for the current video while the setting is on.
@@ -395,6 +458,10 @@ impl App {
     }
 
     pub(super) fn step(&mut self, ctx: &egui::Context, delta: isize) {
+        if self.compare.is_some() {
+            self.step_compare(ctx, delta, self.settings.compare_step_both);
+            return;
+        }
         self.folder.last_step = delta.signum();
         // Tags may have changed since the filter last ran.
         if self.folder.filter.is_active() {
