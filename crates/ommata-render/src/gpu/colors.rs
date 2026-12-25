@@ -1,6 +1,7 @@
 //! What the frame says about its colours, for tone mapping.
 
 use super::*;
+use ommata_core::ffmpeg::video_matrix;
 
 /// YUV to RGB conversion for the shader: rgb = matrix * (yuv - offset),
 /// then HDR brought to SDR (see `TONE_MAP`).
@@ -76,31 +77,23 @@ pub(super) fn peak_of(frame: &ff::frame::Video) -> f32 {
     peak.clamp(250.0, 10000.0)
 }
 
-/// Conversion for the frame's colour space and range. Unspecified HD video
-/// is BT.709, SD is BT.601, as players assume.
+/// Conversion for the frame's matrix (see `video_matrix`) and range.
 pub(super) fn colors(frame: &ff::frame::Video) -> Colors {
     use ff::ffi::{AVColorRange, AVColorSpace, AVColorTransferCharacteristic};
     // SAFETY: plain field reads on a valid frame.
-    let (space, range, trc) = unsafe {
+    let (range, trc) = unsafe {
         let frame = frame.as_ptr();
-        (
-            (*frame).colorspace,
-            (*frame).color_range,
-            (*frame).color_trc,
-        )
+        ((*frame).color_range, (*frame).color_trc)
     };
     let transfer = match trc {
         AVColorTransferCharacteristic::AVCOL_TRC_SMPTE2084 => Transfer::Pq,
         AVColorTransferCharacteristic::AVCOL_TRC_ARIB_STD_B67 => Transfer::Hlg,
         _ => Transfer::Sdr,
     };
-    let (red, blue) = match space {
-        AVColorSpace::AVCOL_SPC_BT470BG
-        | AVColorSpace::AVCOL_SPC_SMPTE170M
-        | AVColorSpace::AVCOL_SPC_SMPTE240M => (0.299, 0.114),
-        AVColorSpace::AVCOL_SPC_BT2020_NCL | AVColorSpace::AVCOL_SPC_BT2020_CL => (0.2627, 0.0593),
+    let (red, blue) = match video_matrix(frame) {
+        AVColorSpace::AVCOL_SPC_BT2020_NCL => (0.2627, 0.0593),
         AVColorSpace::AVCOL_SPC_BT709 => (0.2126, 0.0722),
-        _ if frame.height() >= 720 => (0.2126, 0.0722),
+        AVColorSpace::AVCOL_SPC_SMPTE240M => (0.212, 0.087),
         _ => (0.299, 0.114),
     };
     let green = 1.0 - red - blue;
