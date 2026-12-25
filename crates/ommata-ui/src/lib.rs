@@ -3,6 +3,7 @@
 
 pub mod color;
 pub mod crop_ui;
+pub mod eyedropper;
 pub mod fonts;
 pub mod keys;
 pub mod markup;

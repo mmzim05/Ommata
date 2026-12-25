@@ -52,7 +52,12 @@ impl App {
                 };
                 let shown_rect =
                     self.zoom_view(ui, rect, rect, &response, picture.size, f32::INFINITY);
-                let target = picture.target(shown_rect, ui.ctx().pixels_per_point());
+                // At full size for the eyedropper, so scaling blends nothing.
+                let target = if eyedropper::needs_source_pixels(ui.ctx()) {
+                    picture.target(Rect::from_min_size(Pos2::ZERO, picture.size), 1.0)
+                } else {
+                    picture.target(shown_rect, ui.ctx().pixels_per_point())
+                };
                 if let Some((_, player)) = &mut self.player {
                     player.set_target(target.0, target.1);
                     // A paused frame was decoded for the old size: decode it
@@ -93,6 +98,44 @@ impl App {
             }
             None => {}
         }
+    }
+
+    /// Run the colour picker's eyedropper: until it has its still of the window,
+    /// the picture is drawn with its own pixels and a video holds still.
+    pub(super) fn eyedrop(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let picking = eyedropper::picking(ctx);
+        let sharp = eyedropper::needs_source_pixels(ctx);
+        let mut ready = true;
+        if let Some((_, player)) = &mut self.player
+            && player.has_video()
+        {
+            if picking && !player.paused {
+                player.set_paused(true);
+                self.eyedrop_resumes = true;
+            } else if !picking && std::mem::take(&mut self.eyedrop_resumes) {
+                player.set_paused(false);
+            }
+            // The decoder rounds odd sides down.
+            let whole = |shown: u32, full: usize| shown as usize + 2 > full;
+            ready = match (&player.info, self.view.size()) {
+                (Some(info), Some(shown)) => {
+                    whole(shown[0], info.size[0]) && whole(shown[1], info.size[1])
+                }
+                _ => true,
+            };
+        }
+        if (sharp || self.sharp)
+            && let Some(state) = frame.wgpu_render_state()
+        {
+            self.view.set_sharp(state, sharp);
+            if let Some(Slot::Ready { texture, .. }) =
+                self.current().and_then(|path| self.images.get(path))
+            {
+                ommata_render::gpu::set_sharp(state, texture.id(), sharp);
+            }
+        }
+        self.sharp = sharp;
+        eyedropper::show(ctx, ready);
     }
 
     /// Draw the subtitles due at the frame on screen over `frame`, the

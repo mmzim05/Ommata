@@ -29,6 +29,9 @@ the new version.
   around the picture can be set too, black by default (#54).
 - Click the time in the video controls, or press `T`, to type a time (`1:30`, `1:02:03` or
   seconds) and jump to it. In a comparison both videos jump (#68).
+- The colour picker has an eyedropper: click its pipette, then a pixel anywhere in the window. A
+  loupe shows the pixels around the pointer and the hex value. In a picture or video it takes the
+  file's own pixels, not the ones blended by scaling. `Esc` or a right click cancels (#83).
 - Settings, General: show text next to the icons of the annotation tools (#58).
 - Black bars baked in beside the picture (a 4:3 show in a 16:9 frame) are cropped away, as
   bars above and below it already were (#62).

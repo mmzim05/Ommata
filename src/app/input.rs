@@ -9,6 +9,10 @@ impl App {
         if self.time_entry.is_some() {
             return;
         }
+        // Esc ends the eyedropper, and no other key does anything meanwhile.
+        if eyedropper::picking(ctx) {
+            return;
+        }
         // The tag bar's keys close it even while its field has the cursor.
         let typing_beside = self
             .compare

@@ -24,6 +24,7 @@ use ommata_render::gpu::Gpu;
 use ommata_render::screen::{self, VideoView, turned_image};
 use ommata_ui::color::color_button;
 use ommata_ui::crop_ui::{self, CropChoice, EditAction, EditTips};
+use ommata_ui::eyedropper;
 use ommata_ui::fonts;
 use ommata_ui::keys::{self, Action, Chord, Keymap};
 use ommata_ui::markup::{self, Markup};
@@ -366,6 +367,10 @@ pub struct App {
     video_target: Option<(u32, u32)>,
     /// When a paused video's size changed, to decode its frame again.
     resized_at: Option<Instant>,
+    /// The picture is drawn with its own pixels, unsmoothed, for the eyedropper.
+    sharp: bool,
+    /// The eyedropper paused a playing video.
+    eyedrop_resumes: bool,
     crop: Option<CropTool>,
     job: Option<Job>,
     toast: Option<(String, f64)>,
@@ -536,6 +541,8 @@ impl App {
             fit_scale: 1.0,
             video_target: None,
             resized_at: None,
+            sharp: false,
+            eyedrop_resumes: false,
             crop: None,
             job: None,
             toast: None,
@@ -744,7 +751,7 @@ enum BarAction {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.theme.poll(&ctx);
         self.poll(&ctx);
@@ -832,6 +839,7 @@ impl eframe::App for App {
             || self.confirm_delete.is_some()
             || self.confirm_overwrite.is_some()
             || egui::Popup::is_any_open(&ctx)
+            || eyedropper::picking(&ctx)
             || self.page.is_some()
             || self.rename.is_some()
             || self.time_entry.is_some()
@@ -889,7 +897,11 @@ impl eframe::App for App {
         self.trash_dialog(&ctx);
         self.overwrite_dialog(&ctx);
         self.delete_dialog(&ctx);
-        self.page(&ctx);
+        // The eyedropper picks from what Settings would cover and dim.
+        if !eyedropper::picking(&ctx) {
+            self.page(&ctx);
+        }
+        self.eyedrop(&ctx, frame);
 
         if let Some(wait) = next {
             ctx.request_repaint_after(wait);

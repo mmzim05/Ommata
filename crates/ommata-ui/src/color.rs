@@ -1,8 +1,9 @@
 //! The colour picker shared by the annotation tools and Settings.
 
+use crate::eyedropper;
 use crate::settings::{hex, parse_hex};
 use crate::theme::{Palette, lerp};
-use crate::widgets::{ICON_SIZE, filled_button, hand};
+use crate::widgets::{ICON_SIZE, Icon, filled_button, hand, icon};
 use egui::{self, Color32, Response, Ui, Vec2, pos2, vec2};
 
 pub(crate) const COLORS: [Color32; 7] = [
@@ -35,9 +36,14 @@ fn swatch(ui: &mut Ui, color: Color32, selected: bool) -> Response {
 
 /// One swatch of the current colour, the app's only colour picker: its menu has
 /// the presets, a wheel for any other colour, its hex value to type, copy or
-/// paste, and Done.
+/// paste, an eyedropper, and Done.
 pub fn color_button(ui: &mut Ui, color: &mut Color32, tip: &str, palette: &Palette) {
     let response = swatch(ui, *color, false).on_hover_text(tip);
+    // The eyedropper closed the menu; its colour is shown there.
+    if let Some(picked) = eyedropper::take(ui.ctx(), response.id) {
+        *color = picked.unwrap_or(*color);
+        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&response));
+    }
     egui::Popup::menu(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
@@ -73,6 +79,11 @@ pub fn color_button(ui: &mut Ui, color: &mut Color32, tip: &str, palette: &Palet
                 spacing.interact_size.y = row.y;
                 spacing.button_padding.x = 10.0;
                 if filled_button(ui, "Done", palette.accent, palette).clicked() {
+                    ui.close();
+                }
+                let tip = "Pick a colour from the window";
+                if icon(ui, Icon::Eyedropper, tip).clicked() {
+                    eyedropper::start(ui.ctx(), response.id);
                     ui.close();
                 }
                 hex_field(ui, color);
