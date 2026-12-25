@@ -44,6 +44,8 @@ the new version.
   `Esc`, or with the button that appears when the pointer is at the top; the window goes back to
   how it was. The settings to hide the bars are gone, and the slideshow button now sits next to
   the fullscreen one (#54).
+- In a slideshow every photo and video is scaled to fit the screen, small ones too, and can't be
+  zoomed or moved. The zoom from before comes back if you leave on the file you started at (#81).
 - The button for the edit tools shows a pencil writing on a square; the pencil alone looked like an
   annotation tool (#72, #74).
 - Undo and redo are at the left edge of the annotation bar, and a Done button at its right edge

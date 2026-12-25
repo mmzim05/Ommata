@@ -25,6 +25,8 @@ pub(super) struct Slideshow {
     pub(super) transition: Option<Transition>,
     /// The window was fullscreen before the slideshow made it so.
     was_fullscreen: bool,
+    /// The file the slideshow started at, with its zoom and pan then.
+    view_before: Option<(PathBuf, Option<f32>, Vec2)>,
 }
 
 /// The change from one file to the next, drawn over both of them.
@@ -85,6 +87,7 @@ impl Default for Slideshow {
             rng: seed | 1,
             transition: None,
             was_fullscreen: false,
+            view_before: None,
         }
     }
 }
@@ -268,15 +271,25 @@ impl App {
         if !self.slideshow.was_fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
         }
+        // Every slide fits the screen (`zoom_view`).
+        self.slideshow.view_before = Some((current.clone(), self.zoom.take(), self.pan));
+        self.pan = Vec2::ZERO;
         let order = self.settings.slideshow_order;
         self.slideshow.start(&self.folder.files, &current, order);
         // The next file loads while this one shows.
         self.start_loads(ctx);
     }
 
-    /// End the slideshow, say why, and give the window back its size.
+    /// End the slideshow, say why, and give the window back its size and the
+    /// file it started at, if that is the one shown, its zoom.
     pub(super) fn stop_slideshow(&mut self, ctx: &egui::Context, message: &str) {
         self.slideshow.stop();
+        if let Some((path, zoom, pan)) = self.slideshow.view_before.take()
+            && self.current() == Some(&path)
+        {
+            self.zoom = zoom;
+            self.pan = pan;
+        }
         if !self.slideshow.was_fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }

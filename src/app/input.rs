@@ -267,6 +267,8 @@ impl App {
                 | Action::JumpToTime
                 | Action::Compare
                 | Action::Rename => self.stop_slideshow(ctx, "Slideshow stopped"),
+                // Every slide fits the screen.
+                Action::Fit | Action::ActualSize | Action::ZoomIn | Action::ZoomOut => return,
                 _ => {}
             }
         }
@@ -425,7 +427,9 @@ impl App {
 
     pub(super) fn zoom_by(&mut self, factor: f32) {
         if self.crop.is_none() {
-            let zoom = self.zoom.unwrap_or(self.fit_scale);
+            let zoom = self
+                .zoom
+                .map_or(self.fit_scale, |zoom| clamp_zoom(zoom, self.fit_scale));
             self.zoom = Some(clamp_zoom(zoom * factor, self.fit_scale));
         }
     }

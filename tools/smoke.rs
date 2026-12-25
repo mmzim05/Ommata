@@ -180,6 +180,93 @@ fn one_mode_is_open_at_a_time() {
     }
 }
 
+/// Every slide fits the screen, small and large, whatever the zoom before, and
+/// nothing moves it; leaving brings the zoom back (#81).
+#[test]
+fn slides_fit_the_screen_and_stay_put() {
+    let folder = Folder::new("fit");
+    // One larger than the 1280x720 window; the others are 96x64.
+    let large = image::RgbaImage::from_pixel(2000, 1000, image::Rgba([9, 99, 200, 255]));
+    large.save(folder.0.join("b.png")).unwrap();
+    let ctx = egui::Context::default();
+    let creation = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&creation, Loader::new(), None);
+    app.settings.slideshow_transition = SlideshowTransition::Cut;
+    app.settings.slideshow_seconds = 1000.0;
+    let shown = |app: &App| app.drawn.as_ref().unwrap().shape.visual_bounding_rect();
+    let at = pos2(640.0, 360.0);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let scroll = egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, 200.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    };
+    // Scrolls to zoom in, then drags.
+    let push = |app: &mut App| {
+        frame(app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        frame(app, &ctx, vec![scroll.clone()]);
+        settle(app, &ctx);
+        frame(app, &ctx, vec![button(at, true)]);
+        for step in 1..=5 {
+            let to = at + vec2(12.0, 8.0) * step as f32;
+            frame(app, &ctx, vec![egui::Event::PointerMoved(to)]);
+        }
+        frame(app, &ctx, vec![button(at + vec2(60.0, 40.0), false)]);
+        settle(app, &ctx);
+    };
+    for (name, size) in [
+        ("a.png", vec2(1080.0, 720.0)),
+        ("b.png", vec2(1280.0, 640.0)),
+    ] {
+        let path = folder.0.join(name);
+        app.open_path(&ctx, &path);
+        pump(&mut app, &ctx, |app| {
+            app.drawn.as_ref().is_some_and(|drawn| drawn.path == path)
+        });
+        // Zoomed past the window both ways, and moved.
+        app.zoom = Some(20.0);
+        push(&mut app);
+        let before = shown(&app);
+        assert_ne!(
+            before.center(),
+            at,
+            "{name}: dragging pans outside a slideshow"
+        );
+
+        app.toggle_slideshow(&ctx);
+        settle(&mut app, &ctx);
+        let fitted = Rect::from_center_size(at, size);
+        let fits = |app: &App| {
+            let rect = shown(app);
+            (rect.min - fitted.min).length() < 0.5 && (rect.max - fitted.max).length() < 0.5
+        };
+        assert!(fits(&app), "{name}: {:?}", shown(&app));
+        push(&mut app);
+        for action in [
+            Action::ZoomIn,
+            Action::ZoomOut,
+            Action::ActualSize,
+            Action::Fit,
+        ] {
+            app.run(&ctx, action);
+            settle(&mut app, &ctx);
+            assert!(fits(&app), "{name}, {action:?}: {:?}", shown(&app));
+        }
+        // A window still fullscreen after leaving doesn't clamp the zoom away.
+        app.toggle_slideshow(&ctx);
+        frame_at(&mut app, &ctx, Vec::new(), 9000.0);
+        settle(&mut app, &ctx);
+        assert_eq!(shown(&app), before, "{name}: the view from before is back");
+    }
+}
+
 /// The first frame after the edit bar changes is laid out like the ones that
 /// follow: nothing jumps into place (#80).
 #[test]

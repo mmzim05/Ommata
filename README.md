@@ -96,7 +96,8 @@ and videos, from the open file. Each photo stays up for a set time, and a video 
 its end before the next file. The order is sequential (by date modified, round and round) or
 random (every file once before any comes again).
 
-It fills the screen and hides the bars. To leave, press `Esc` or `F5`, or move the pointer to
+It fills the screen and hides the bars. Every picture is scaled to fit the screen, small ones
+too, and can't be zoomed or moved until the slideshow ends. To leave, press `Esc` or `F5`, or move the pointer to
 the top of the window and click the button that appears; the window goes back to how it was. In
 Settings, under **Slideshow**, set the order, how long a photo stays, the transition (cut, fade,
 slide or random) and its time, and the background colour.
