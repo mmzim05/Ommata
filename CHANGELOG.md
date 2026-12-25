@@ -52,7 +52,11 @@ the new version.
   leaves the tools; the Annotate button is hidden while drawing. It now shows a pencil (#73, #79).
 - The eraser that removes a whole mark is called Object remover and shows scissors; the one that
   rubs out part of a mark, called Rubber before, is now Eraser (#79).
-- The colour wheel has a smooth edge and a border, and is centred in its menu (#79).
+- The colour wheel has a smooth edge and a border, and is centred in its menu (#79). It stays bright
+  when the colour is dark; the bar under it shows the brightness (#82).
+- The slideshow background and the subtitle colours are picked with the same colour wheel as the
+  annotation tools. It also has a field for the hex value, to type, copy or paste, and a Done
+  button (#82).
 - The annotation tools are centred in two rows, the tools and the options of the one in use. The
   line tool is called Line and starts without an arrow head (#67).
 - While a waveform is being scanned the seek bar shows a moving light, and the waveform appears
@@ -70,6 +74,8 @@ the new version.
   PNG (#75). The FFmpeg build now needs zlib.
 - The edit bar no longer jumps sideways for a frame when the annotation tools open or close, or
   when another tool is picked (#80).
+- Copying and pasting text works between Ommata and other programs; it only worked inside Ommata
+  (#82).
 - Renaming the open video no longer sends it back to its start.
 - The annotation tools stay in place whichever tool is picked, and the bars no longer cover the
   top crop handles of a tall photo (#49).

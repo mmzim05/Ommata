@@ -90,14 +90,15 @@ impl SlideshowTransition {
 const YELLOW: [u8; 3] = [255, 228, 64];
 
 /// A colour as `#rrggbb`.
-fn hex(color: [u8; 3]) -> String {
+pub(crate) fn hex(color: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", color[0], color[1], color[2])
 }
 
-/// A `#rrggbb` colour.
-fn parse_hex(text: &str) -> Option<[u8; 3]> {
-    let digits = text.strip_prefix('#')?;
-    if digits.len() != 6 {
+/// A `#rrggbb` colour; the `#` may be left out.
+pub(crate) fn parse_hex(text: &str) -> Option<[u8; 3]> {
+    let text = text.trim();
+    let digits = text.strip_prefix('#').unwrap_or(text);
+    if digits.len() != 6 || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
         return None;
     }
     let channel = |at: usize| u8::from_str_radix(digits.get(at..at + 2)?, 16).ok();
@@ -345,6 +346,16 @@ mod tests {
         settings.tool_labels = true;
         settings.keys.set(crate::keys::Action::Mute, Vec::new());
         assert_eq!(Settings::parse(&settings.to_text()), settings);
+    }
+
+    #[test]
+    fn reads_only_whole_hex_colours() {
+        for text in ["#1e3C5a", "1e3c5a", " #1e3c5a\n"] {
+            assert_eq!(parse_hex(text), Some([30, 60, 90]), "{text:?}");
+        }
+        for text in ["", "#1e3c5", "#1e3c5a0", "#+1+2+3", "##1e3c5", "ééé"] {
+            assert_eq!(parse_hex(text), None, "{text:?}");
+        }
     }
 
     #[test]

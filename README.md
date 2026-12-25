@@ -80,8 +80,8 @@ up.
 The pencil button in a photo's edit tools opens the annotation tools: a pencil, a highlighter,
 lines (plain, or with an arrow, open arrow or dot at either end), shapes (rectangle,
 ellipse, triangle, diamond; outlined, or filled too), an object remover that takes away a
-whole mark with a click and an eraser that rubs out part of it. Pick a colour, width and
-opacity; lines and outlines can be solid, dashed or dotted. Hold `Shift` to snap a line to
+whole mark with a click and an eraser that rubs out part of it. Pick a colour
+(from the wheel, or by its hex value), width and opacity; lines and outlines can be solid, dashed or dotted. Hold `Shift` to snap a line to
 15° steps or keep a shape square, and use the middle button to pan while drawing.
 **Done**, or `Esc`, closes the tools.
 `Ctrl+Z` undoes a step and `Ctrl+Shift+Z` redoes it while the tools are open. Marks are
