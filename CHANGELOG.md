@@ -47,8 +47,9 @@ the new version.
 - The button for the edit tools shows a pencil writing on a square; the pencil alone looked like an
   annotation tool (#72, #74).
 - Undo and redo are at the left edge of the annotation bar, and a Done button at its right edge
-  leaves the tools; the Annotate button is hidden while drawing. It now shows a pencil, and the
-  object eraser scissors (#73, #79).
+  leaves the tools; the Annotate button is hidden while drawing. It now shows a pencil (#73, #79).
+- The eraser that removes a whole mark is called Object remover and shows scissors; the one that
+  rubs out part of a mark, called Rubber before, is now Eraser (#79).
 - The colour wheel has a smooth edge and a border, and is centred in its menu (#79).
 - The annotation tools are centred in two rows, the tools and the options of the one in use. The
   line tool is called Line and starts without an arrow head (#67).

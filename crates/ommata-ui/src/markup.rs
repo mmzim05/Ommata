@@ -62,8 +62,8 @@ impl Tool {
             Tool::Highlighter => "Highlighter",
             Tool::Line => "Line",
             Tool::Shape => "Shape",
-            Tool::Eraser => "Object eraser",
-            Tool::Rub => "Rubber",
+            Tool::Eraser => "Object remover",
+            Tool::Rub => "Eraser",
         }
     }
 
@@ -84,8 +84,8 @@ impl Tool {
             Tool::Highlighter => "Highlighter",
             Tool::Line => "Line (Shift snaps the angle)",
             Tool::Shape => "Shape (Shift keeps it square)",
-            Tool::Eraser => "Eraser: remove a whole mark",
-            Tool::Rub => "Rubber: rub out part of a mark",
+            Tool::Eraser => "Object remover: remove a whole mark",
+            Tool::Rub => "Eraser: rub out part of a mark",
         }
     }
 }
@@ -179,7 +179,7 @@ pub struct Markup {
     draft_revision: u64,
     /// The pointer is down and drawing or erasing.
     active: bool,
-    /// The whole-mark eraser has begun a step on the layer.
+    /// The object remover has begun a step on the layer.
     stepping: bool,
     drawn: Option<(Drawn, TextureHandle)>,
 }
@@ -309,7 +309,7 @@ impl Markup {
     }
 
     /// The circle under the pointer: as wide as the mark it will make, or as
-    /// far as the object eraser reaches.
+    /// far as the object remover reaches.
     pub fn brush_cursor(&self, ui: &Ui, response: &Response, view: &View) {
         let Some(pos) = ui.input(|i| i.pointer.latest_pos()) else {
             return;

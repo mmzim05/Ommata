@@ -364,14 +364,14 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Colo
         Icon::Pencil => {
             // A pencil on the diagonal, with the line where its tip begins.
             let outline = vec![
-                at(-7.0, 7.0),
-                at(-3.3, 6.4),
-                at(3.8, -0.6),
-                at(0.6, -3.8),
-                at(-6.4, 3.3),
+                at(-7.4, 7.4),
+                at(-3.0, 6.0),
+                at(7.6, -4.6),
+                at(4.6, -7.6),
+                at(-6.0, 3.0),
             ];
             painter.add(Shape::closed_line(outline, stroke));
-            painter.line_segment([at(-3.3, 6.4), at(-6.4, 3.3)], stroke);
+            painter.line_segment([at(-3.0, 6.0), at(-6.0, 3.0)], stroke);
         }
         Icon::Edit => {
             // The square is open at the corner the pencil comes in from.
