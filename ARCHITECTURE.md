@@ -69,7 +69,7 @@ May depend on: `ommata-render`, `ommata-player`, `ommata-core`, egui.
 ## ommata-ui
 
 The app's look and shared widgets: theme, fonts, key bindings, settings, the tag
-bar, icons, buttons, the crop controls and the annotation tools.
+bar, icons, buttons, the colour picker and its eyedropper, the crop controls and the annotation tools.
 
 May depend on: `ommata-core`, egui. Must not depend on the player or the renderer.
 

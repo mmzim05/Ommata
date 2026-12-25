@@ -9,6 +9,10 @@ impl App {
         if self.time_entry.is_some() {
             return;
         }
+        // Esc ends the eyedropper, and no other key does anything meanwhile.
+        if eyedropper::picking(ctx) {
+            return;
+        }
         // The tag bar's keys close it even while its field has the cursor.
         let typing_beside = self
             .compare
@@ -267,6 +271,8 @@ impl App {
                 | Action::JumpToTime
                 | Action::Compare
                 | Action::Rename => self.stop_slideshow(ctx, "Slideshow stopped"),
+                // Every slide fits the screen.
+                Action::Fit | Action::ActualSize | Action::ZoomIn | Action::ZoomOut => return,
                 _ => {}
             }
         }
@@ -425,7 +431,9 @@ impl App {
 
     pub(super) fn zoom_by(&mut self, factor: f32) {
         if self.crop.is_none() {
-            let zoom = self.zoom.unwrap_or(self.fit_scale);
+            let zoom = self
+                .zoom
+                .map_or(self.fit_scale, |zoom| clamp_zoom(zoom, self.fit_scale));
             self.zoom = Some(clamp_zoom(zoom * factor, self.fit_scale));
         }
     }

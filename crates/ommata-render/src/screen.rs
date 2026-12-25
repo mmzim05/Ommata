@@ -87,6 +87,29 @@ impl VideoView {
         self.shown
     }
 
+    /// The size in pixels of the frame on screen.
+    pub fn size(&self) -> Option<[u32; 2]> {
+        let cpu = self.cpu_texture.as_ref();
+        let gpu = self.gpu_texture.as_ref();
+        cpu.filter(|texture| self.shown == Some(texture.id()))
+            .map(|texture| texture.size().map(|side| side as u32))
+            .or_else(|| {
+                gpu.filter(|texture| self.shown == Some(texture.id()))
+                    .map(ScreenTexture::size)
+            })
+    }
+
+    /// Draw the frame smoothed, or with its own pixels (`sharp`); it is smooth
+    /// again when its size changes.
+    pub fn set_sharp(&self, state: &egui_wgpu::RenderState, sharp: bool) {
+        if let Some(texture) = &self.gpu_texture {
+            texture.set_sharp(state, sharp);
+        }
+        if let Some(texture) = &self.cpu_texture {
+            crate::gpu::set_sharp(state, texture.id(), sharp);
+        }
+    }
+
     /// A screen for one `Player::update`, drawing with `gpu` when there is one.
     pub fn screen<'a>(
         &'a mut self,

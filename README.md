@@ -79,10 +79,11 @@ up.
 
 The pencil button in a photo's edit tools opens the annotation tools: a pencil, a highlighter,
 lines (plain, or with an arrow, open arrow or dot at either end), shapes (rectangle,
-ellipse, triangle, diamond; outlined, or filled too) and two erasers, one that removes a
-whole mark with a click and one that rubs out part of it. Pick a colour, width and
-opacity; lines and outlines can be solid, dashed or dotted. Hold `Shift` to snap a line to
-15° steps or keep a shape square, and use the middle button to pan while drawing.
+ellipse, triangle, diamond; outlined, or filled too), an object remover that takes away a
+whole mark with a click and an eraser that rubs out part of it. Pick a colour
+(from the wheel, by its hex value, or with the eyedropper from a pixel in the window), width and
+opacity; lines and outlines can be solid, dashed or dotted. Hold `Shift` to snap a line to 15°
+steps or keep a shape square, and use the middle button to pan while drawing.
 **Done**, or `Esc`, closes the tools.
 `Ctrl+Z` undoes a step and `Ctrl+Shift+Z` redoes it while the tools are open. Marks are
 burned into the picture when you save, after any crop, turn or flip, and never touch the
@@ -96,7 +97,8 @@ and videos, from the open file. Each photo stays up for a set time, and a video 
 its end before the next file. The order is sequential (by date modified, round and round) or
 random (every file once before any comes again).
 
-It fills the screen and hides the bars. To leave, press `Esc` or `F5`, or move the pointer to
+It fills the screen and hides the bars. Every picture is scaled to fit the screen, small ones
+too, and can't be zoomed or moved until the slideshow ends. To leave, press `Esc` or `F5`, or move the pointer to
 the top of the window and click the button that appears; the window goes back to how it was. In
 Settings, under **Slideshow**, set the order, how long a photo stays, the transition (cut, fade,
 slide or random) and its time, and the background colour.

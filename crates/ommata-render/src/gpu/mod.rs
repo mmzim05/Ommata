@@ -101,6 +101,46 @@ impl ScreenTexture {
     pub fn id(&self) -> TextureId {
         self.id
     }
+
+    /// Its size in pixels.
+    pub fn size(&self) -> [u32; 2] {
+        [self.texture.width(), self.texture.height()]
+    }
+
+    /// Have egui draw it smoothed, or with its own pixels (`sharp`). A new
+    /// size makes it smooth again.
+    pub fn set_sharp(&self, state: &egui_wgpu::RenderState, sharp: bool) {
+        let mut renderer = state.renderer.write();
+        filter(&mut renderer, &state.device, &self.texture, self.id, sharp);
+    }
+}
+
+/// Draw egui's own texture `id` smoothed, or with its own pixels (`sharp`).
+pub fn set_sharp(state: &egui_wgpu::RenderState, id: TextureId, sharp: bool) {
+    let mut renderer = state.renderer.write();
+    let texture = renderer
+        .texture(&id)
+        .and_then(|texture| texture.texture.clone());
+    // One not uploaded yet isn't on screen either.
+    if let Some(texture) = texture {
+        filter(&mut renderer, &state.device, &texture, id, sharp);
+    }
+}
+
+fn filter(
+    renderer: &mut egui_wgpu::Renderer,
+    device: &wgpu::Device,
+    texture: &wgpu::Texture,
+    id: TextureId,
+    sharp: bool,
+) {
+    let filter = if sharp {
+        wgpu::FilterMode::Nearest
+    } else {
+        wgpu::FilterMode::Linear
+    };
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    renderer.update_egui_texture_from_wgpu_texture(device, &view, filter, id);
 }
 
 impl Drop for ScreenTexture {

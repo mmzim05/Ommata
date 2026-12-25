@@ -66,6 +66,8 @@ pub enum Icon {
     Edit,
     /// A pencil: the annotation tools, and the freehand tool in them.
     Pencil,
+    /// A pipette: takes a colour from the screen.
+    Eyedropper,
     Highlighter,
     /// A diagonal line.
     LineTool,
@@ -361,17 +363,27 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Colo
                 stroke,
             ));
         }
+        Icon::Eyedropper => {
+            // Along the diagonal: `along` from the middle towards the bulb.
+            let on = |along: f32, across: f32| at(along + across, across - along);
+            let tube = vec![on(2.0, -1.5), on(-4.2, -1.5), on(-4.2, 1.5), on(2.0, 1.5)];
+            painter.add(Shape::line(tube, stroke));
+            painter.line_segment([on(-4.6, 0.0), on(-7.0, 0.0)], stroke);
+            painter.line_segment([on(2.0, -3.6), on(2.0, 3.6)], stroke);
+            let bulb = vec![on(2.6, -1.9), on(6.0, -1.9), on(6.0, 1.9), on(2.6, 1.9)];
+            painter.add(Shape::convex_polygon(bulb, color, stroke));
+        }
         Icon::Pencil => {
             // A pencil on the diagonal, with the line where its tip begins.
             let outline = vec![
-                at(-7.0, 7.0),
-                at(-3.3, 6.4),
-                at(3.8, -0.6),
-                at(0.6, -3.8),
-                at(-6.4, 3.3),
+                at(-7.4, 7.4),
+                at(-3.0, 6.0),
+                at(7.6, -4.6),
+                at(4.6, -7.6),
+                at(-6.0, 3.0),
             ];
             painter.add(Shape::closed_line(outline, stroke));
-            painter.line_segment([at(-3.3, 6.4), at(-6.4, 3.3)], stroke);
+            painter.line_segment([at(-3.0, 6.0), at(-6.0, 3.0)], stroke);
         }
         Icon::Edit => {
             // The square is open at the corner the pencil comes in from.

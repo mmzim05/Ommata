@@ -29,6 +29,9 @@ the new version.
   around the picture can be set too, black by default (#54).
 - Click the time in the video controls, or press `T`, to type a time (`1:30`, `1:02:03` or
   seconds) and jump to it. In a comparison both videos jump (#68).
+- The colour picker has an eyedropper: click its pipette, then a pixel anywhere in the window. A
+  loupe shows the pixels around the pointer and the hex value. In a picture or video it takes the
+  file's own pixels, not the ones blended by scaling. `Esc` or a right click cancels (#83).
 - Settings, General: show text next to the icons of the annotation tools (#58).
 - Black bars baked in beside the picture (a 4:3 show in a 16:9 frame) are cropped away, as
   bars above and below it already were (#62).
@@ -44,12 +47,19 @@ the new version.
   `Esc`, or with the button that appears when the pointer is at the top; the window goes back to
   how it was. The settings to hide the bars are gone, and the slideshow button now sits next to
   the fullscreen one (#54).
+- In a slideshow every photo and video is scaled to fit the screen, small ones too, and can't be
+  zoomed or moved. The zoom from before comes back if you leave on the file you started at (#81).
 - The button for the edit tools shows a pencil writing on a square; the pencil alone looked like an
   annotation tool (#72, #74).
 - Undo and redo are at the left edge of the annotation bar, and a Done button at its right edge
-  leaves the tools; the Annotate button is hidden while drawing. It now shows a pencil, and the
-  object eraser scissors (#73, #79).
-- The colour wheel has a smooth edge and a border, and is centred in its menu (#79).
+  leaves the tools; the Annotate button is hidden while drawing. It now shows a pencil (#73, #79).
+- The eraser that removes a whole mark is called Object remover and shows scissors; the one that
+  rubs out part of a mark, called Rubber before, is now Eraser (#79).
+- The colour wheel has a smooth edge and a border, and is centred in its menu (#79). It stays bright
+  when the colour is dark; the bar under it shows the brightness (#82).
+- The slideshow background and the subtitle colours are picked with the same colour wheel as the
+  annotation tools. It also has a field for the hex value, to type, copy or paste, and a Done
+  button (#82).
 - The annotation tools are centred in two rows, the tools and the options of the one in use. The
   line tool is called Line and starts without an arrow head (#67).
 - While a waveform is being scanned the seek bar shows a moving light, and the waveform appears
@@ -67,6 +77,8 @@ the new version.
   PNG (#75). The FFmpeg build now needs zlib.
 - The edit bar no longer jumps sideways for a frame when the annotation tools open or close, or
   when another tool is picked (#80).
+- Copying and pasting text works between Ommata and other programs; it only worked inside Ommata
+  (#82).
 - Renaming the open video no longer sends it back to its start.
 - The annotation tools stay in place whichever tool is picked, and the bars no longer cover the
   top crop handles of a tall photo (#49).

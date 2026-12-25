@@ -52,7 +52,12 @@ impl App {
                 };
                 let shown_rect =
                     self.zoom_view(ui, rect, rect, &response, picture.size, f32::INFINITY);
-                let target = picture.target(shown_rect, ui.ctx().pixels_per_point());
+                // At full size for the eyedropper, so scaling blends nothing.
+                let target = if eyedropper::needs_source_pixels(ui.ctx()) {
+                    picture.target(Rect::from_min_size(Pos2::ZERO, picture.size), 1.0)
+                } else {
+                    picture.target(shown_rect, ui.ctx().pixels_per_point())
+                };
                 if let Some((_, player)) = &mut self.player {
                     player.set_target(target.0, target.1);
                     // A paused frame was decoded for the old size: decode it
@@ -93,6 +98,44 @@ impl App {
             }
             None => {}
         }
+    }
+
+    /// Run the colour picker's eyedropper: until it has its still of the window,
+    /// the picture is drawn with its own pixels and a video holds still.
+    pub(super) fn eyedrop(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        let picking = eyedropper::picking(ctx);
+        let sharp = eyedropper::needs_source_pixels(ctx);
+        let mut ready = true;
+        if let Some((_, player)) = &mut self.player
+            && player.has_video()
+        {
+            if picking && !player.paused {
+                player.set_paused(true);
+                self.eyedrop_resumes = true;
+            } else if !picking && std::mem::take(&mut self.eyedrop_resumes) {
+                player.set_paused(false);
+            }
+            // The decoder rounds odd sides down.
+            let whole = |shown: u32, full: usize| shown as usize + 2 > full;
+            ready = match (&player.info, self.view.size()) {
+                (Some(info), Some(shown)) => {
+                    whole(shown[0], info.size[0]) && whole(shown[1], info.size[1])
+                }
+                _ => true,
+            };
+        }
+        if (sharp || self.sharp)
+            && let Some(state) = frame.wgpu_render_state()
+        {
+            self.view.set_sharp(state, sharp);
+            if let Some(Slot::Ready { texture, .. }) =
+                self.current().and_then(|path| self.images.get(path))
+            {
+                ommata_render::gpu::set_sharp(state, texture.id(), sharp);
+            }
+        }
+        self.sharp = sharp;
+        eyedropper::show(ctx, ready);
     }
 
     /// Draw the subtitles due at the frame on screen over `frame`, the
@@ -345,7 +388,8 @@ impl App {
 
     /// Zoom at the pointer and pan by dragging, for a picture or video frame
     /// of `out` pixels shown in `area` of the canvas `rect`. Fitting scales
-    /// it up to at most `max_fit`. Returns where it goes on screen.
+    /// it up to at most `max_fit`. In a slideshow it always fills the canvas
+    /// and stays put. Returns where it goes on screen.
     pub(super) fn zoom_view(
         &mut self,
         ui: &egui::Ui,
@@ -355,18 +399,25 @@ impl App {
         out: Vec2,
         max_fit: f32,
     ) -> Rect {
-        let fit_scale = (area.width() / out.x)
-            .min(area.height() / out.y)
-            .min(max_fit);
+        let fill_scale = (area.width() / out.x).min(area.height() / out.y);
+        if self.slideshow.on {
+            return Rect::from_center_size(area.center(), out * fill_scale);
+        }
+        let fit_scale = fill_scale.min(max_fit);
         self.fit_scale = fit_scale;
-        // A window grown since the zoom was set may now need more.
-        self.zoom = self.zoom.map(|zoom| clamp_zoom(zoom, fit_scale));
-        let scale = self.zoom.unwrap_or(fit_scale);
+        // A window grown since the zoom was set may now need more. The zoom and
+        // pan asked for are kept until the user changes them: the window is
+        // still fullscreen for some frames after a slideshow.
+        let scale = self
+            .zoom
+            .map_or(fit_scale, |zoom| clamp_zoom(zoom, fit_scale));
 
         // How far the image may move on each axis: only as far as it is larger
         // than the view, so it can't be dragged off screen or away from the
         // centre when it fits.
         let overflow = |scale: f32| ((out * scale - area.size()) / 2.0).max(Vec2::ZERO);
+        let within = |pan: Vec2, scale: f32| pan.clamp(-overflow(scale), overflow(scale));
+        let mut view = (scale, within(self.pan, scale));
 
         // Zoom at the cursor, pan by dragging an image larger than the view.
         if self.crop.is_none() {
@@ -385,12 +436,12 @@ impl App {
                 && let Some(pointer) = hover
             {
                 let zoom = clamp_zoom(scale * factor, fit_scale);
-                let anchor = pointer - rect.center() - self.pan;
-                self.pan -= anchor * (zoom / scale - 1.0);
-                self.zoom = Some(zoom);
+                let anchor = pointer - rect.center() - view.1;
+                let pan = view.1 - anchor * (zoom / scale - 1.0);
+                view = (zoom, within(pan, zoom));
+                (self.zoom, self.pan) = (Some(view.0), view.1);
             }
-            let scale = self.zoom.unwrap_or(fit_scale);
-            if overflow(scale) != Vec2::ZERO {
+            if overflow(view.0) != Vec2::ZERO {
                 // Drawing owns the primary button: pan with the middle one.
                 let panning = if self.annotating() {
                     response.dragged_by(egui::PointerButton::Middle)
@@ -398,18 +449,15 @@ impl App {
                     response.dragged()
                 };
                 if panning {
-                    self.pan += response.drag_delta();
-                    self.zoom.get_or_insert(scale);
+                    view.1 = within(view.1 + response.drag_delta(), view.0);
+                    (self.zoom, self.pan) = (Some(view.0), view.1);
                     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                 } else if response.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::Grab);
                 }
             }
         }
-        let scale = self.zoom.unwrap_or(fit_scale);
-        let limit = overflow(scale);
-        self.pan = self.pan.clamp(-limit, limit);
-        Rect::from_center_size(area.center() + self.pan, out * scale)
+        Rect::from_center_size(area.center() + view.1, out * view.0)
     }
 
     /// The part of the canvas `rect` a photo fits in while it is cropped: clear

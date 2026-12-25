@@ -166,14 +166,14 @@ impl App {
         let tools = padded_row(ui, pad, room, |ui| {
             self.annotation_history(ui);
             ui.add_space(gap);
-            self.markup.tools(ui, self.settings.tool_labels);
+            self.markup.tools(ui, self.settings.tool_labels, &palette);
             ui.add_space(gap);
             done = filled_button(ui, "Done", palette.accent, &palette)
                 .on_hover_text("Stop annotating (Esc)")
                 .clicked();
         });
         let options = padded_row(ui, (widest - last.options) / 2.0, room, |ui| {
-            self.markup.options(ui, self.settings.tool_labels);
+            self.markup.options(ui, self.settings.tool_labels, &palette);
         });
         if done {
             self.toggle_markup();

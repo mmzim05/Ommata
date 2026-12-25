@@ -218,8 +218,12 @@ pub(super) fn settings_ui(
             ui.label(egui::RichText::new("Background").strong());
             ui.horizontal(|ui| {
                 ui.label("Colour around the picture");
-                let button = ui.color_edit_button_srgb(&mut settings.slideshow_background);
-                hand(button);
+                rgb_button(
+                    ui,
+                    &mut settings.slideshow_background,
+                    "Background colour",
+                    palette,
+                );
             });
             ui.add_space(10.0);
             hint(
@@ -301,6 +305,18 @@ pub(super) fn rgb([red, green, blue]: [u8; 3]) -> Color32 {
     Color32::from_rgb(red, green, blue)
 }
 
+/// The colour picker for a colour kept as `[r, g, b]`.
+fn rgb_button(
+    ui: &mut egui::Ui,
+    color: &mut [u8; 3],
+    tip: &str,
+    palette: &ommata_ui::theme::Palette,
+) {
+    let mut picked = rgb(*color);
+    color_button(ui, &mut picked, tip, palette);
+    *color = [picked.r(), picked.g(), picked.b()];
+}
+
 /// Text subtitle `text` laid out at `size` px in `family`, centred, wrapping
 /// at `wrap`.
 pub(super) fn subtitle_galley(
@@ -374,17 +390,12 @@ pub(super) fn subtitle_settings(
             );
             ui.end_row();
             ui.label("Colour");
-            let mut color = rgb(settings.subtitle_color);
-            if ui.color_edit_button_srgba(&mut color).changed() {
-                settings.subtitle_color = [color.r(), color.g(), color.b()];
-            }
+            rgb_button(ui, &mut settings.subtitle_color, "Subtitle colour", palette);
             ui.end_row();
             ui.label("Outline");
             ui.horizontal(|ui| {
-                let mut color = rgb(settings.subtitle_outline_color);
-                if ui.color_edit_button_srgba(&mut color).changed() {
-                    settings.subtitle_outline_color = [color.r(), color.g(), color.b()];
-                }
+                let color = &mut settings.subtitle_outline_color;
+                rgb_button(ui, color, "Outline colour", palette);
                 ui.add(
                     egui::Slider::new(&mut settings.subtitle_outline, 0.0..=3.0)
                         .custom_formatter(|width, _| format!("{:.0}%", width * 100.0)),

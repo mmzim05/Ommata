@@ -45,7 +45,7 @@ ommata-core.workspace = true
 ommata-player.workspace = true
 ommata-render.workspace = true
 ommata-ui.workspace = true
-eframe = { workspace = true, features = ["wgpu_no_default_features", "wayland", "x11", "default_fonts", "accesskit"] }
+eframe = { workspace = true, features = ["wgpu_no_default_features", "wayland", "x11", "default_fonts", "accesskit", "clipboard"] }
 wgpu.workspace = true
 ffmpeg-next.workspace = true
 image.workspace = true
