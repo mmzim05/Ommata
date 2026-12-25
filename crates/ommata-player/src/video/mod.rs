@@ -1173,7 +1173,16 @@ mod tests {
                 &format!("{:.6}", player.frame_pts - 0.001),
             ])
             .args(["-i", &path, "-frames:v", "1", "-vf"])
-            .arg(format!("scale={width}:{height}:flags=bilinear"))
+            // An untagged clip is BT.709 to the player when it is HD (#78),
+            // but not to swscale. A tagged HD clip must be BT.709 here.
+            .arg(format!(
+                "scale={width}:{height}:flags=bilinear:in_color_matrix={}",
+                if player.info.as_ref().unwrap().size[1] >= 720 {
+                    "bt709"
+                } else {
+                    "auto"
+                }
+            ))
             .args(["-pix_fmt", "rgba", "-f", "rawvideo", "-"])
             .output()
             .unwrap()

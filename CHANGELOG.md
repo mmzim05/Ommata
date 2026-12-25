@@ -54,6 +54,9 @@ the new version.
 
 ### Fixed
 
+- HD video without a colour tag that decodes on the CPU (FFV1, for example) shows the right
+  colours: it was converted as SD video, so it looked different from the same film decoded on
+  the GPU. Colours from the CPU are also more exact, in seek thumbnails too (#78).
 - Zooming a paused video in a dark shot no longer crops it to its bright part, alone or in a
   comparison (#76).
 - Videos in lossless and editing codecs open instead of saying "decoder not found": FFV1,
