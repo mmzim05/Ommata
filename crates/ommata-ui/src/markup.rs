@@ -73,7 +73,7 @@ impl Tool {
             Tool::Highlighter => Icon::Highlighter,
             Tool::Line => Icon::LineTool,
             Tool::Shape => Icon::ShapeTool,
-            Tool::Eraser => Icon::ObjectEraser,
+            Tool::Eraser => Icon::Trim,
             Tool::Rub => Icon::Eraser,
         }
     }
@@ -242,32 +242,10 @@ impl Markup {
 
     // ---- bar -------------------------------------------------------------------
 
-    /// Undo, the tools and the colour, with text beside the icons when
-    /// `labels`. This row is equally wide whatever the tool; what belongs to
-    /// the tool in use is in `options`.
-    pub fn tools(
-        &mut self,
-        ui: &mut Ui,
-        can_undo: bool,
-        can_redo: bool,
-        labels: bool,
-    ) -> Option<Command> {
-        let mut command = None;
-        let undo = ui.add_enabled_ui(can_undo, |ui| {
-            let text = labels.then_some("Undo");
-            label_button(ui, Icon::Undo, text, false, "Undo (Ctrl+Z)")
-        });
-        if undo.inner.clicked() {
-            command = Some(Command::Undo);
-        }
-        let redo = ui.add_enabled_ui(can_redo, |ui| {
-            let text = labels.then_some("Redo");
-            label_button(ui, Icon::Redo, text, false, "Redo (Ctrl+Shift+Z)")
-        });
-        if redo.inner.clicked() {
-            command = Some(Command::Redo);
-        }
-        ui.separator();
+    /// The tools and the colour, with text beside the icons when `labels`.
+    /// They are equally wide whatever the tool; what belongs to the tool in
+    /// use is in `options`.
+    pub fn tools(&mut self, ui: &mut Ui, labels: bool) {
         let draw = self.draw_tool;
         self.tool_group(ui, draw, &DRAW, labels);
         self.tool_group(ui, Tool::Highlighter, &[Tool::Highlighter], labels);
@@ -275,7 +253,6 @@ impl Markup {
         self.tool_group(ui, erase, &ERASE, labels);
         ui.separator();
         color_button(ui, &mut self.color, "Colour");
-        command
     }
 
     /// One button for a group of tools: it shows the group's current tool and
@@ -621,6 +598,27 @@ fn color_image(bitmap: Bitmap) -> egui::ColorImage {
     egui::ColorImage::new(bitmap.size, pixels)
 }
 
+/// Undo and Redo, with text beside the icons when `labels`.
+pub fn history(ui: &mut Ui, can_undo: bool, can_redo: bool, labels: bool) -> Option<Command> {
+    let mut command = None;
+    let undo = ui.add_enabled_ui(can_undo, |ui| {
+        let text = labels.then_some("Undo");
+        label_button(ui, Icon::Undo, text, false, "Undo (Ctrl+Z)")
+    });
+    if undo.inner.clicked() {
+        command = Some(Command::Undo);
+    }
+    let redo = ui.add_enabled_ui(can_redo, |ui| {
+        let text = labels.then_some("Redo");
+        label_button(ui, Icon::Redo, text, false, "Redo (Ctrl+Shift+Z)")
+    });
+    if redo.inner.clicked() {
+        command = Some(Command::Redo);
+    }
+    ui.separator();
+    command
+}
+
 /// The bar's widgets in the theme: a rail that shows, and room for the longest
 /// slider value, so the centred options don't shift while one is dragged.
 pub fn themed(ui: &mut Ui) {
@@ -657,7 +655,7 @@ fn color_button(ui: &mut Ui, color: &mut Color32, tip: &str) {
     egui::Popup::menu(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            ui.horizontal(|ui| {
+            let presets = ui.horizontal(|ui| {
                 for preset in COLORS {
                     if swatch(ui, preset, *color == preset).clicked() {
                         *color = preset;
@@ -671,7 +669,13 @@ fn color_button(ui: &mut Ui, color: &mut Color32, tip: &str) {
                 .data(|data| data.get_temp::<egui::ecolor::Hsva>(id))
                 .filter(|hsva| Color32::from(*hsva) == *color)
                 .unwrap_or_else(|| egui::ecolor::Hsva::from(*color));
-            if color_wheel(ui, &mut hsva) {
+            // In the middle under the presets.
+            let side = (presets.response.rect.width() - 2.0 * WHEEL_RADIUS) / 2.0;
+            let wheel = ui.horizontal(|ui| {
+                ui.add_space(side);
+                ui.vertical(|ui| color_wheel(ui, &mut hsva)).inner
+            });
+            if wheel.inner {
                 *color = Color32::from(hsva);
                 ui.data_mut(|data| data.insert_temp(id, hsva));
             }
@@ -699,21 +703,34 @@ fn color_wheel(ui: &mut Ui, hsva: &mut egui::ecolor::Hsva) -> bool {
         changed = true;
     }
     // White in the middle, the pure hue round the rim, both as bright as set.
+    // A mesh has hard edges, so the rim fades out over one more pixel.
+    let feather = 1.0 / ui.pixels_per_point();
     let mut disc = egui::Mesh::default();
     disc.colored_vertex(center, Color32::from(Hsva::new(0.0, 0.0, hsva.v, 1.0)));
     const STEPS: u32 = 180;
     for step in 0..=STEPS {
         let hue = step as f32 / STEPS as f32;
-        let at = center + WHEEL_RADIUS * vec2((hue * TAU).cos(), -(hue * TAU).sin());
-        disc.colored_vertex(at, Color32::from(Hsva::new(hue, 1.0, hsva.v, 1.0)));
+        let outward = vec2((hue * TAU).cos(), -(hue * TAU).sin());
+        let rim = Color32::from(Hsva::new(hue, 1.0, hsva.v, 1.0));
+        disc.colored_vertex(center + WHEEL_RADIUS * outward, rim);
+        disc.colored_vertex(
+            center + (WHEEL_RADIUS + feather) * outward,
+            Color32::TRANSPARENT,
+        );
     }
     for step in 0..STEPS {
-        disc.add_triangle(0, step + 1, step + 2);
+        let (rim, next) = (2 * step + 1, 2 * step + 3);
+        disc.add_triangle(0, rim, next);
+        disc.add_triangle(rim, rim + 1, next);
+        disc.add_triangle(rim + 1, next + 1, next);
     }
     let painter = ui.painter();
     painter.add(disc);
-    let rim = ui.visuals().widgets.noninteractive.bg_stroke.color;
-    painter.circle_stroke(center, WHEEL_RADIUS, egui::Stroke::new(1.0, rim));
+    let border = egui::Stroke::new(
+        2.0,
+        lerp(ui.visuals().window_fill, ui.visuals().text_color(), 0.6),
+    );
+    painter.circle_stroke(center, WHEEL_RADIUS, border);
     let marker = center + hsva.s * WHEEL_RADIUS * vec2((hsva.h * TAU).cos(), -(hsva.h * TAU).sin());
     painter.circle_filled(marker, 5.0, Color32::from(*hsva));
     painter.circle_stroke(marker, 6.0, egui::Stroke::new(1.5, Color32::WHITE));
@@ -737,6 +754,7 @@ fn color_wheel(ui: &mut Ui, hsva: &mut egui::ecolor::Hsva) -> bool {
     gradient.add_triangle(0, 2, 3);
     let painter = ui.painter();
     painter.add(gradient);
+    painter.rect_stroke(bar, 2.0, border, egui::StrokeKind::Middle);
     let knob = pos2(bar.left() + hsva.v * bar.width(), bar.center().y);
     painter.circle_stroke(knob, 6.0, egui::Stroke::new(1.5, Color32::WHITE));
     painter.circle_stroke(knob, 7.0, egui::Stroke::new(1.0, Color32::BLACK));

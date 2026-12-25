@@ -42,6 +42,7 @@ pub enum Icon {
     Volume,
     Muted,
     Settings,
+    /// Scissors: trimming, and taking a whole mark off a photo.
     Trim,
     Tag,
     /// A circle with a slash: the file is rejected.
@@ -63,9 +64,7 @@ pub enum Icon {
     Next,
     /// A pencil about to write on a square: the edit tools.
     Edit,
-    /// A pen nib: the annotation tools.
-    Markup,
-    /// A pencil: the freehand tool.
+    /// A pencil: the annotation tools, and the freehand tool in them.
     Pencil,
     Highlighter,
     /// A diagonal line.
@@ -74,8 +73,6 @@ pub enum Icon {
     ShapeTool,
     /// An eraser block: rubs out part of a mark.
     Eraser,
-    /// A cross over a mark: removes a whole mark.
-    ObjectEraser,
     /// A hooked arrow back, and forward.
     Undo,
     Redo,
@@ -399,22 +396,6 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Colo
                 stroke,
             ));
         }
-        Icon::Markup => {
-            // A pen nib, the mark of drawing tools.
-            painter.add(Shape::closed_line(
-                vec![
-                    at(0.0, 8.0),
-                    at(-5.0, 1.0),
-                    at(-3.0, -5.0),
-                    at(3.0, -5.0),
-                    at(5.0, 1.0),
-                ],
-                stroke,
-            ));
-            painter.line_segment([at(0.0, 8.0), at(0.0, -0.5)], stroke);
-            painter.circle_filled(at(0.0, -1.5), 1.5, color);
-            painter.line_segment([at(-4.0, -7.5), at(4.0, -7.5)], stroke);
-        }
         Icon::Highlighter => {
             // A slanted marker over the line it drew.
             painter.add(Shape::closed_line(
@@ -451,22 +432,6 @@ pub fn paint_icon(painter: &egui::Painter, icon: Icon, center: Pos2, color: Colo
             ));
             painter.line_segment([at(-3.5, 5.5), at(3.0, -2.5)], stroke);
             painter.line_segment([at(-3.0, 8.0), at(7.5, 8.0)], Stroke::new(1.2, color));
-        }
-        Icon::ObjectEraser => {
-            // A scribble with a cross beside it: the whole mark goes.
-            painter.add(Shape::line(
-                (0..=10)
-                    .map(|i| {
-                        at(
-                            -8.0 + 11.0 * i as f32 / 10.0,
-                            4.0 + 3.0 * (i as f32 * 1.3).sin(),
-                        )
-                    })
-                    .collect(),
-                stroke,
-            ));
-            painter.line_segment([at(2.0, -7.5), at(8.0, -1.5)], stroke);
-            painter.line_segment([at(8.0, -7.5), at(2.0, -1.5)], stroke);
         }
         Icon::Undo | Icon::Redo => {
             // A hooked arrow: out along the top, round the end, back below.

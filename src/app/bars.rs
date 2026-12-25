@@ -99,9 +99,9 @@ impl App {
 
     /// The edit bar, just under the top bar at `top`: the tools that change
     /// the current file (rotate, flip, crop and annotate for a photo, rotate
-    /// and trim for a video, trim for audio). While drawing, it has two centred
-    /// rows: the annotate button and the tools, which stay in place whatever
-    /// the tool, and the options of the tool in use.
+    /// and trim for a video, trim for audio). While drawing, it has two rows:
+    /// Undo and Redo, the tools and Done, which stay in place whatever the
+    /// tool, and the options of the tool in use.
     pub(super) fn edit_bar(&mut self, ctx: &egui::Context, top: f32, opacity: f32) {
         if self.edit_bar_extent() == 0.0 {
             return;
@@ -109,56 +109,94 @@ impl App {
         let palette = self.theme.palette;
         let kind = self.current_kind();
         // Items wrap inside the window instead of running off it.
-        let room = ctx.content_rect().width() - 2.0 * BAR_MARGIN - 40.0;
-        // Both rows are centred on last frame's widths, as in the top bar.
-        let last = self.annotation_widths;
-        let widest = last.0.max(last.1);
-        let mut widths = last;
+        let window = ctx.content_rect();
+        let room = window.width() - 2.0 * BAR_MARGIN - 40.0;
+        // Everything is placed by the rows' last widths and never by the size
+        // egui remembers for the area: that one is still the bar of before
+        // when drawing starts or ends, and the bar would jump (#80).
+        let last = self.edit_rows;
+        let widest = last.tools.max(last.options);
+        let mut rows = last;
+        let frame = bar_frame(&palette);
+        let left = window.center().x - (widest + frame.total_margin().sum().x) / 2.0;
         let shown = egui::Area::new(Id::unique("edit bar"))
-            .anchor(Align2::CENTER_TOP, vec2(0.0, top + 6.0))
+            .fixed_pos(pos2(left, top + 6.0))
+            .constrain(false)
             .show(ctx, |ui| {
                 ui.set_opacity(opacity);
-                bar_frame(&palette).show(ui, |ui| {
+                frame.show(ui, |ui| {
                     ui.set_max_width(room);
                     if self.annotating() {
                         markup::themed(ui);
-                        widths.0 = padded_row(ui, (widest - last.0) / 2.0, room, |ui| {
-                            self.edit_icons(ctx, ui, kind);
-                            ui.separator();
-                            self.annotation_tools(ui);
-                        });
-                        widths.1 = padded_row(ui, (widest - last.1) / 2.0, room, |ui| {
-                            self.markup.options(ui, self.settings.tool_labels);
-                        });
+                        rows = self.annotation_rows(ui, room);
                     } else {
-                        ui.horizontal(|ui| self.edit_icons(ctx, ui, kind));
+                        let row = ui.horizontal(|ui| self.edit_icons(ctx, ui, kind));
+                        rows = EditRows {
+                            tools: row.response.rect.width(),
+                            ..Default::default()
+                        };
                     }
                 });
             });
-        // Redo a frame laid out for other widths, or it would show off-centre.
-        if (widths.0 - last.0).abs() > 0.5 || (widths.1 - last.1).abs() > 0.5 {
-            self.annotation_widths = widths;
-            ctx.request_discard("annotation bar layout");
+        let height = shown.response.rect.height();
+        // Redo a frame laid out for other rows, or it would show off-centre.
+        if !rows.fit(&last) || (height - self.edit_bar_height).abs() > 0.5 {
+            self.edit_rows = rows;
+            self.edit_bar_height = height;
+            ctx.request_discard("edit bar layout");
         }
-        self.edit_bar_height = shown.response.rect.height();
+    }
+
+    /// The two rows of the edit bar while drawing, each wrapping within `room`;
+    /// returns their size.
+    fn annotation_rows(&mut self, ui: &mut egui::Ui, room: f32) -> EditRows {
+        let last = self.edit_rows;
+        let widest = last.tools.max(last.options);
+        let spare = (widest - last.tools) / 2.0;
+        // On one line, Undo and Redo are at the bar's left edge and Done at its
+        // right, with the spare room around the tools. Wrapped, the items stay
+        // together in the middle.
+        let (pad, gap) = if last.wrapped {
+            (spare, 0.0)
+        } else {
+            (0.0, spare.min((room - last.tools) / 2.0).max(0.0))
+        };
+        let palette = self.theme.palette;
+        let mut done = false;
+        let tools = padded_row(ui, pad, room, |ui| {
+            self.annotation_history(ui);
+            ui.add_space(gap);
+            self.markup.tools(ui, self.settings.tool_labels);
+            ui.add_space(gap);
+            done = filled_button(ui, "Done", palette.accent, &palette)
+                .on_hover_text("Stop annotating (Esc)")
+                .clicked();
+        });
+        let options = padded_row(ui, (widest - last.options) / 2.0, room, |ui| {
+            self.markup.options(ui, self.settings.tool_labels);
+        });
+        if done {
+            self.toggle_markup();
+        }
+        EditRows {
+            tools: tools.x - 2.0 * gap,
+            options: options.x,
+            wrapped: tools.y > 1.5 * ICON_SIZE,
+        }
     }
 
     /// The buttons of the edit bar for a file of `kind`.
     fn edit_icons(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, kind: Option<Kind>) {
         match kind {
             Some(Kind::Image) => {
-                // The tools that change the picture give way to drawing on it.
-                let annotating = self.annotating();
-                if !annotating {
-                    let tips = self.edit_tips();
-                    let cropping = self.crop.is_some();
-                    let action = crop_ui::edit_buttons(ui, &tips.as_ref(), cropping);
-                    self.run_edit(ctx, action);
-                }
+                let tips = self.edit_tips();
+                let cropping = self.crop.is_some();
+                let action = crop_ui::edit_buttons(ui, &tips.as_ref(), cropping);
+                self.run_edit(ctx, action);
                 if self.can_annotate() {
                     let tip = "Annotate: draw, add lines and shapes";
                     let label = self.settings.tool_labels.then_some("Annotate");
-                    if label_button(ui, Icon::Markup, label, annotating, tip).clicked() {
+                    if label_button(ui, Icon::Pencil, label, false, tip).clicked() {
                         self.toggle_markup();
                     }
                 }
@@ -822,14 +860,34 @@ pub(super) fn time_display(
     parse_time(&text).filter(|_| entered)
 }
 
-/// A row `pad` from the left whose items wrap within `room`; its width without
+/// The size of the edit bar's rows when last drawn.
+#[derive(Clone, Copy, Default)]
+pub(super) struct EditRows {
+    /// Width of the row of tools, without the spare room in it.
+    tools: f32,
+    /// Width of the options of the tool in use; 0 when not drawing.
+    options: f32,
+    /// The tools take more than one line.
+    wrapped: bool,
+}
+
+impl EditRows {
+    /// Whether a bar laid out for `other` is right for these rows too.
+    fn fit(&self, other: &Self) -> bool {
+        (self.tools - other.tools).abs() < 0.5
+            && (self.options - other.options).abs() < 0.5
+            && self.wrapped == other.wrapped
+    }
+}
+
+/// A row `pad` from the left whose items wrap within `room`; its size without
 /// the pad.
-fn padded_row(ui: &mut egui::Ui, pad: f32, room: f32, add: impl FnOnce(&mut egui::Ui)) -> f32 {
+fn padded_row(ui: &mut egui::Ui, pad: f32, room: f32, add: impl FnOnce(&mut egui::Ui)) -> Vec2 {
     ui.horizontal(|ui| {
         ui.add_space(pad);
         let row = ui.scope(|ui| {
             ui.set_max_width(room);
-            ui.horizontal_wrapped(add).response.rect.width()
+            ui.horizontal_wrapped(add).response.rect.size()
         });
         row.inner
     })
