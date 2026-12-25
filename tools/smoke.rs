@@ -43,17 +43,32 @@ fn settle(app: &mut App, ctx: &egui::Context) {
     });
 }
 
-/// Draws one frame of `app` with `events` as its input.
-fn frame(app: &mut App, ctx: &egui::Context, events: Vec<egui::Event>) {
+/// Draws one frame of `app` with `events` as its input; returns what it drew.
+fn frame(
+    app: &mut App,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+) -> Vec<egui::epaint::ClippedShape> {
+    frame_at(app, ctx, events, 1280.0)
+}
+
+/// `frame` in a window `width` points wide.
+fn frame_at(
+    app: &mut App,
+    ctx: &egui::Context,
+    events: Vec<egui::Event>,
+    width: f32,
+) -> Vec<egui::epaint::ClippedShape> {
     let mut frame = eframe::Frame::_new_kittest();
     let input = egui::RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, 720.0))),
         events,
         ..Default::default()
     };
     let mut output = ctx.run_ui(input, |ui| eframe::App::ui(app, ui, &mut frame));
     // Nothing paints, so the texture changes are dropped.
     output.textures_delta.clear();
+    output.shapes
 }
 
 /// Draws frames of `app`, sleeping between them so background loads finish,
@@ -163,6 +178,73 @@ fn one_mode_is_open_at_a_time() {
             }
         }
     }
+}
+
+/// The first frame after the edit bar changes is laid out like the ones that
+/// follow: nothing jumps into place (#80).
+#[test]
+fn the_edit_bar_changes_without_a_jump() {
+    use ommata_ui::markup::Tool;
+    type Step = fn(&mut App, &egui::Context);
+    let steps: [(&str, Step); 12] = [
+        ("annotate", |app, _| app.toggle_markup()),
+        ("leave", |app, _| app.toggle_markup()),
+        ("annotate again", |app, _| app.toggle_markup()),
+        ("line", |app, _| app.markup.tool = Tool::Line),
+        ("eraser", |app, _| app.markup.tool = Tool::Eraser),
+        ("rubber", |app, _| app.markup.tool = Tool::Rub),
+        ("labels", |app, _| app.settings.tool_labels = true),
+        ("leave with labels", |app, _| app.toggle_markup()),
+        ("crop", |app, ctx| app.start_crop(ctx)),
+        ("annotate from crop", |app, _| app.toggle_markup()),
+        ("close", |app, ctx| app.toggle_edit_bar(ctx)),
+        ("reopen", |app, ctx| app.toggle_edit_bar(ctx)),
+    ];
+    let folder = Folder::new("jump");
+    let mut jumps = Vec::new();
+    for width in [1920.0, 760.0, 480.0, 300.0] {
+        let ctx = egui::Context::default();
+        // Fades change what is drawn without moving it.
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
+        let creation = eframe::CreationContext::_new_kittest(ctx.clone());
+        let mut app = App::new(&creation, Loader::new(), None);
+        app.open_path(&ctx, &folder.0.join("a.png"));
+        pump(&mut app, &ctx, |app| app.drawn.is_some());
+        let layout = |app: &mut App| -> Vec<Rect> {
+            let shapes = frame_at(app, &ctx, Vec::new(), width);
+            let bounds = shapes
+                .iter()
+                .map(|shape| shape.shape.visual_bounding_rect());
+            bounds.filter(|rect| rect.is_positive()).collect()
+        };
+        let settled = |app: &mut App| {
+            for _ in 0..6 {
+                layout(app);
+            }
+            layout(app)
+        };
+        // A bar new on screen fades in, so it has no first frame to compare.
+        app.toggle_edit_bar(&ctx);
+        settled(&mut app);
+        for (name, step) in steps {
+            step(&mut app, &ctx);
+            let first = layout(&mut app);
+            let last = settled(&mut app);
+            let moved = first
+                .iter()
+                .zip(&last)
+                .map(|(a, b)| (a.min - b.min).length().max((a.max - b.max).length()))
+                .fold(0.0, f32::max);
+            if first.len() != last.len() || moved > 0.1 {
+                jumps.push(format!(
+                    "{width} wide, {name}: {moved} points, {} and {} shapes",
+                    first.len(),
+                    last.len()
+                ));
+            }
+        }
+    }
+    assert!(jumps.is_empty(), "{jumps:#?}");
 }
 
 /// With OMMATA_TEST_VIDEO set: the video opens, plays and shows a frame.

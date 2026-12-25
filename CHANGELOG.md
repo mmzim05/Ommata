@@ -46,7 +46,10 @@ the new version.
   the fullscreen one (#54).
 - The button for the edit tools shows a pencil writing on a square; the pencil alone looked like an
   annotation tool (#72, #74).
-- Undo and redo are to the left of the drawing tools (#73).
+- Undo and redo are at the left edge of the annotation bar, and a Done button at its right edge
+  leaves the tools; the Annotate button is hidden while drawing. It now shows a pencil, and the
+  object eraser scissors (#73, #79).
+- The colour wheel has a smooth edge and a border, and is centred in its menu (#79).
 - The annotation tools are centred in two rows, the tools and the options of the one in use. The
   line tool is called Line and starts without an arrow head (#67).
 - While a waveform is being scanned the seek bar shows a moving light, and the waveform appears
@@ -59,6 +62,8 @@ the new version.
 - Videos in lossless and editing codecs open instead of saying "decoder not found": FFV1,
   HuffYUV, FFVHuff, Ut Video, MagicYUV, DNxHD/DNxHR, CineForm, raw video, v210, JPEG 2000 and
   PNG (#75). The FFmpeg build now needs zlib.
+- The edit bar no longer jumps sideways for a frame when the annotation tools open or close, or
+  when another tool is picked (#80).
 - Renaming the open video no longer sends it back to its start.
 - The annotation tools stay in place whichever tool is picked, and the bars no longer cover the
   top crop handles of a tall photo (#49).

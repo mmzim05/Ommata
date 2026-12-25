@@ -84,18 +84,16 @@ impl App {
         }
     }
 
-    /// The annotation tools, after the annotate button.
-    pub(super) fn annotation_tools(&mut self, ui: &mut egui::Ui) {
+    /// Undo and Redo for the marks on the current photo.
+    pub(super) fn annotation_history(&mut self, ui: &mut egui::Ui) {
         let Some(path) = self.current().cloned() else {
             return;
         };
         let layer = self.layers.get(&path);
         let can_undo = layer.is_some_and(Layer::can_undo);
         let can_redo = layer.is_some_and(Layer::can_redo);
-        if let Some(command) = self
-            .markup
-            .tools(ui, can_undo, can_redo, self.settings.tool_labels)
-        {
+        let labels = self.settings.tool_labels;
+        if let Some(command) = markup::history(ui, can_undo, can_redo, labels) {
             self.step_annotations(ui.ctx(), command);
         }
     }
